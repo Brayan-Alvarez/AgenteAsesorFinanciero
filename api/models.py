@@ -267,6 +267,7 @@ class TransactionUpdate(BaseModel):
     type: Optional[str] = None
     notes: Optional[str] = None
     debt_id: Optional[str] = None
+    is_pending: Optional[bool] = None   # used to mark a recurring expense as paid
 
 class CategoryMigrationRequest(BaseModel):
     """Bulk-reassign all transactions from one category to another."""
@@ -379,6 +380,34 @@ class SubscriptionUpdate(BaseModel):
     subcategory_id: Optional[str] = None
     user_id: Optional[str] = None
     billing_day: Optional[int] = None
+    icon: Optional[str] = None
+    color: Optional[str] = None
+    notes: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Supabase — Recurring expenses ("gastos fijos" with no fixed date, e.g. the
+# monthly payment to the household employee — always paid, never the same day)
+# ---------------------------------------------------------------------------
+
+class RecurringExpenseCreate(BaseModel):
+    name: str
+    amount: int
+    icon: str = "📌"
+    color: str = "#f59e0b"
+    # If category_id is None the backend auto-assigns "Gastos varios".
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
+    user_id: Optional[str] = None
+    start_date: Optional[str] = None
+    notes: Optional[str] = None
+
+class RecurringExpenseUpdate(BaseModel):
+    name: Optional[str] = None
+    amount: Optional[int] = None
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
+    user_id: Optional[str] = None
     icon: Optional[str] = None
     color: Optional[str] = None
     notes: Optional[str] = None

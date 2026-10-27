@@ -694,9 +694,14 @@ def process_pending_debt_installments(year: int, month: int) -> int:
 
         for day, installment in day_installment_pairs:
             pay_date = _date(year, month, day)
-            # Don't process payments that haven't arrived yet (current month only)
-            if payment_month == current_month and pay_date > today:
-                continue
+            # NOTE: we intentionally do NOT skip installments whose calendar day
+            # hasn't arrived yet within the current month. A recurring debt
+            # installment is a committed monthly obligation — the user wants it
+            # counted as spent from day 1 of the month (so "cuánto me queda del
+            # presupuesto" is accurate all month long), even though the exact
+            # payment date (pay_date) is still in the future. The transaction
+            # keeps pay_date as its `date` for record-keeping; only the "has this
+            # future month even started yet" guard above still applies.
             if _create_single_installment(sb, debt, pay_date, installment, annual_rate, months_es):
                 created += 1
 
@@ -791,20 +796,24 @@ def cancel_subscription(subscription_id: str) -> dict:
 def process_pending_subscriptions(year: int, month: int) -> int:
     """
     For the given month, create expense transactions for every active subscription
-    whose billing_day has arrived (≤ today.day for the current month, always for
-    past months) and that has no transaction yet for that month.
+    that has no transaction yet for that month.
+
+    NOTE: unlike earlier versions of this function, we do NOT wait for billing_day
+    to arrive before creating the current month's transaction. A subscription is a
+    committed monthly cost — the user wants it counted as spent from day 1 of the
+    month (so budget-remaining numbers are accurate all month, not just after the
+    billing date happens to pass). The transaction's `date` field still uses the
+    nominal billing_day (clamped to the month length) for record-keeping; it's
+    just created immediately instead of waiting for that date to arrive.
 
     Safe to call multiple times — checks for existing transactions before inserting.
     Returns the number of transactions created.
     """
     import datetime
-    today = datetime.date.today()
     first_day = datetime.date(year, month, 1)
     last_day_num = (datetime.date(year, month % 12 + 1, 1) - datetime.timedelta(days=1)).day \
                    if month < 12 else 31
     last_day = datetime.date(year, month, last_day_num)
-
-    is_current = (year == today.year and month == today.month)
 
     sb = _sb()
 
@@ -826,10 +835,6 @@ def process_pending_subscriptions(year: int, month: int) -> int:
     created = 0
     for sub in subs + cancelled:
         billing_day = sub["billing_day"]
-
-        # For the current month, only create if billing day has arrived
-        if is_current and billing_day > today.day:
-            continue
 
         # Clamp billing_day to the actual last day of the month
         actual_day = min(billing_day, last_day_num)
@@ -855,6 +860,150 @@ def process_pending_subscriptions(year: int, month: int) -> int:
             "type":            "expense",
             "subscription_id": sub["id"],
             "notes":           "Pago automático de suscripción",
+        }).execute()
+        created += 1
+
+    return created
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# RECURRING EXPENSES — "gastos fijos" paid every month but with no fixed date
+# ══════════════════════════════════════════════════════════════════════════════
+# Example: the monthly payment to the household employee. The user always pays
+# it, but on whatever day they get around to it at the end of the month — unlike
+# a subscription there's no billing_day to anchor a transaction date to.
+#
+# Design: each active template gets a PENDING transaction created on the 1st of
+# the month (is_pending=True) as soon as the month starts. That transaction
+# already counts toward "gastos del mes" everywhere (Dashboard, Budget, etc.) —
+# matching the same "counted from day 1" rule as subscriptions/debts — while
+# `is_pending` lets Transactions.jsx show it as "pendiente" with a quick action
+# to mark it paid. Marking it paid just updates that same row's `date` to today
+# and clears `is_pending`; nothing new is inserted.
+
+def _get_or_create_recurring_expenses_category() -> str:
+    """Returns the UUID of a 'Gastos varios' category to fall back on when a
+    recurring expense template has no category assigned. Reuses the same
+    "Gastos varios" category from the default seed if present; creates it
+    otherwise so the template always has something to attach to."""
+    sb  = _sb()
+    res = sb.table("categories").select("id").eq("name", "Gastos varios").limit(1).execute()
+    if res.data:
+        return res.data[0]["id"]
+    new = sb.table("categories").insert({
+        "name":       "Gastos varios",
+        "icon":       "📦",
+        "color":      "#94a3b8",
+        "type":       "variable",
+        "sort_order": 98,
+        "is_active":  True,
+    }).execute()
+    return new.data[0]["id"]
+
+
+def get_recurring_expenses(user_id: Optional[str] = None, include_inactive: bool = False) -> list[dict]:
+    q = (_sb().table("recurring_expenses")
+         .select("*, users(id, name, color, avatar)")
+         .order("created_at"))
+    if not include_inactive:
+        q = q.eq("is_active", True)
+    if user_id:
+        q = q.eq("user_id", user_id)
+    return q.execute().data
+
+
+def create_recurring_expense(
+    name: str, amount: int,
+    category_id: Optional[str] = None,
+    subcategory_id: Optional[str] = None,
+    icon: str = "📌", color: str = "#f59e0b",
+    user_id: Optional[str] = None,
+    start_date: Optional[str] = None, notes: Optional[str] = None,
+) -> dict:
+    from datetime import date as _date
+    resolved_category_id = category_id or _get_or_create_recurring_expenses_category()
+    res = _sb().table("recurring_expenses").insert({
+        "name":           name,
+        "amount":         amount,
+        "category_id":    resolved_category_id,
+        "subcategory_id": subcategory_id,
+        "user_id":        user_id,
+        "icon":           icon,
+        "color":          color,
+        "start_date":     start_date or str(_date.today()),
+        "notes":          notes,
+    }).execute()
+    return res.data[0]
+
+
+def update_recurring_expense(recurring_expense_id: str, **fields) -> dict:
+    res = _sb().table("recurring_expenses").update(fields).eq("id", recurring_expense_id).execute()
+    return res.data[0]
+
+
+def cancel_recurring_expense(recurring_expense_id: str) -> dict:
+    """Soft delete: marks inactive and records end_date for historical accuracy."""
+    from datetime import date as _date
+    res = _sb().table("recurring_expenses").update({
+        "is_active": False,
+        "end_date":  str(_date.today()),
+    }).eq("id", recurring_expense_id).execute()
+    return res.data[0]
+
+
+def process_pending_recurring_expenses(year: int, month: int) -> int:
+    """
+    For the given month, create ONE pending expense transaction (is_pending=True,
+    dated the 1st of the month) per active recurring-expense template that
+    doesn't have a transaction for that month yet.
+
+    Safe to call multiple times — checks for an existing transaction (by
+    recurring_expense_id + month) before inserting. Returns the number created.
+    """
+    import datetime
+    first_day = datetime.date(year, month, 1)
+    last_day = (datetime.date(year, month % 12 + 1, 1) - datetime.timedelta(days=1)) \
+               if month < 12 else datetime.date(year, 12, 31)
+
+    sb = _sb()
+
+    # Active templates that started before or during this month
+    templates = (sb.table("recurring_expenses")
+                   .select("*")
+                   .eq("is_active", True)
+                   .lte("start_date", str(last_day))
+                   .execute().data)
+
+    # Also include templates cancelled DURING this month (still owed for it)
+    cancelled = (sb.table("recurring_expenses")
+                   .select("*")
+                   .eq("is_active", False)
+                   .lte("start_date", str(last_day))
+                   .gte("end_date",   str(first_day))
+                   .execute().data)
+
+    created = 0
+    for tmpl in templates + cancelled:
+        existing = (sb.table("transactions")
+                      .select("id")
+                      .eq("recurring_expense_id", tmpl["id"])
+                      .gte("date", str(first_day))
+                      .lte("date", str(last_day))
+                      .execute().data)
+        if existing:
+            continue
+
+        sb.table("transactions").insert({
+            "user_id":              tmpl["user_id"],
+            "date":                 str(first_day),   # placeholder — real date set on completion
+            "category_id":          tmpl["category_id"],
+            "subcategory_id":       tmpl["subcategory_id"],
+            "description":          tmpl["name"],
+            "amount":               tmpl["amount"],
+            "type":                 "expense",
+            "recurring_expense_id": tmpl["id"],
+            "is_pending":           True,
+            "notes":                "Gasto fijo mensual — pendiente de marcar como pagado",
         }).execute()
         created += 1
 

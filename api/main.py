@@ -37,6 +37,7 @@ from api.routes.debts import router as debts_router
 from api.routes.users import router as users_router
 from api.routes.summary import router as summary_router
 from api.routes.subscriptions import router as subscriptions_router
+from api.routes.recurring_expenses import router as recurring_expenses_router
 from api.routes.income import router as income_router
 from api.routes.primas import router as primas_router
 
@@ -100,6 +101,7 @@ app.include_router(debts_router,          prefix="/api", tags=["debts"])
 app.include_router(users_router,          prefix="/api", tags=["users"])
 app.include_router(summary_router,        prefix="/api", tags=["summary"])
 app.include_router(subscriptions_router,  prefix="/api", tags=["subscriptions"])
+app.include_router(recurring_expenses_router, prefix="/api", tags=["recurring-expenses"])
 app.include_router(income_router,         prefix="/api", tags=["income"])
 app.include_router(primas_router,         prefix="/api", tags=["primas"])
 
