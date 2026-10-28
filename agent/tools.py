@@ -491,7 +491,14 @@ def simulate_debt_extra_payment(debt_name: str, extra_capital: int) -> dict:
 @tool
 def get_income_summary(month: Optional[int] = None) -> dict:
     """
-    Return declared monthly income per person and household total.
+    Return the household's total monthly income — the same number shown in the
+    app's Dashboard "Ingresos" KPI — broken down by person, plus the declared
+    base salary on file for context.
+
+    IMPORTANT: total_income and by_person are computed from actual income
+    transactions (type='income'), NOT just the declared salary table. This
+    includes regular salary, primas (bonuses), and any manually-added income,
+    so it always matches what the user sees on the Dashboard / Transactions.
 
     Use this tool when the user asks:
     - "¿Cuánto ganamos este mes?"
@@ -504,39 +511,48 @@ def get_income_summary(month: Optional[int] = None) -> dict:
 
     Returns:
         {
-          "by_person": [{"name": "Belmont", "income": 5000000}, ...],
-          "total_income": 8000000,
-          "total_budget": 7200000,      # sum of all planned budget for the month
-          "free_cash":    800000,        # total_income − total_budget
-          "savings_rate": 10.0,          # free_cash / total_income × 100
+          "by_person": [{"name": "Belmont", "income": 5000000}, ...],   # actual income tx this month
+          "declared_salary": [{"name": "Belmont", "amount": 4500000}, ...],  # base salary on file
+          "total_income": 8500000,       # sum of all income transactions this month
+          "total_budget": 7200000,       # sum of all planned budget for the month
+          "free_cash":    1300000,       # total_income − total_budget
+          "savings_rate": 15.3,          # free_cash / total_income × 100
         }
     """
     try:
         year  = _current_year()
         month = month or _current_month()
 
-        income_rows = q.get_income(year, month)
-        budget_rows = q.get_budget(year, month)
+        declared_rows = q.get_income(year, month)
+        budget_rows   = q.get_budget(year, month)
+        txn_rows      = q.get_transactions(year=year, month=month)
 
-        by_person = []
+        declared_salary = [
+            {"name": (row.get("users") or {}).get("name") or "?", "amount": row.get("amount", 0)}
+            for row in declared_rows
+        ]
+
+        by_person_totals: dict[str, int] = {}
         total_income = 0
-        for row in income_rows:
-            name   = (row.get("users") or {}).get("name") or "?"
-            amount = row.get("amount", 0)
-            by_person.append({"name": name, "income": amount})
-            total_income += amount
+        for txn in txn_rows:
+            if txn.get("type") != "income":
+                continue
+            name = (txn.get("users") or {}).get("name") or "?"
+            by_person_totals[name] = by_person_totals.get(name, 0) + txn["amount"]
+            total_income += txn["amount"]
 
         total_budget = sum(r["amount"] for r in budget_rows)
         free_cash    = total_income - total_budget
         savings_rate = round(free_cash / total_income * 100, 1) if total_income > 0 else 0.0
 
         return {
-            "month":        SPANISH_MONTHS[month - 1],
-            "by_person":    by_person,
-            "total_income": total_income,
-            "total_budget": total_budget,
-            "free_cash":    free_cash,
-            "savings_rate": savings_rate,
+            "month":           SPANISH_MONTHS[month - 1],
+            "by_person":       [{"name": k, "income": v} for k, v in by_person_totals.items()],
+            "declared_salary": declared_salary,
+            "total_income":    total_income,
+            "total_budget":    total_budget,
+            "free_cash":       free_cash,
+            "savings_rate":    savings_rate,
         }
 
     except Exception as exc:
@@ -724,14 +740,22 @@ def get_financial_overview() -> dict:
         year  = _current_year()
         month = _current_month()
 
-        # Income
-        income_rows  = q.get_income(year, month)
-        total_income = sum(r.get("amount", 0) for r in income_rows)
-
         # Budget vs actual
         budget_rows  = q.get_budget(year, month)
         txn_rows     = q.get_transactions(year=year, month=month)
         cats         = _get_categories()
+
+        # Income — actual income transactions (salary + primas + manual), matches
+        # the Dashboard "Ingresos" KPI. NOT just the declared salary table, which
+        # would miss primas and any manually-added income.
+        income_by_person: dict[str, int] = {}
+        total_income = 0
+        for txn in txn_rows:
+            if txn.get("type") != "income":
+                continue
+            name = (txn.get("users") or {}).get("name") or "?"
+            income_by_person[name] = income_by_person.get(name, 0) + txn["amount"]
+            total_income += txn["amount"]
 
         total_budget = sum(r["amount"] for r in budget_rows)
 
@@ -779,7 +803,7 @@ def get_financial_overview() -> dict:
             "year":  year,
             "income": {
                 "total":        total_income,
-                "by_person":    [{"name": (r.get("users") or {}).get("name", "?"), "income": r.get("amount", 0)} for r in income_rows],
+                "by_person":    [{"name": k, "income": v} for k, v in income_by_person.items()],
             },
             "budget": {
                 "total_planned": total_budget,
