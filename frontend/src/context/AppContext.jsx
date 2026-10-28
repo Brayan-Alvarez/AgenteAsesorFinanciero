@@ -18,6 +18,7 @@ import {
   getUsers, getCategories,
   getTransactionsDb, createTransactionDb, updateTransactionDb, deleteTransactionDb,
   getSubscriptions, processSubscriptions,
+  getRecurringExpenses, processRecurringExpenses,
   getDebts, processDebtInstallments,
   generateIncomeTransactions,
   getPrimas, processPrimas,
@@ -44,18 +45,21 @@ function mapTxn(item, categories = [], users = []) {
     amount:         item.amount,
     type:           item.type,
     notes:          item.notes ?? null,
-    subscriptionId: item.subscription_id ?? null,  // set when auto-created by a subscription
-    debtId:         item.debt_id ?? null,           // set when this transaction is a debt payment
+    subscriptionId:      item.subscription_id ?? null,   // set when auto-created by a subscription
+    debtId:              item.debt_id ?? null,           // set when this transaction is a debt payment
+    recurringExpenseId:  item.recurring_expense_id ?? null, // set when auto-created by a "gasto fijo"
+    isPending:           item.is_pending ?? false,       // "gasto fijo" not marked as paid yet
     user,
   };
 }
 
 export function AppProvider({ children }) {
   // ── Supabase data ────────────────────────────────────────────────────────
-  const [users,          setUsers]          = useState([]);
-  const [categories,     setCategories]     = useState([]);
-  const [transactions,   setTransactions]   = useState([]);
-  const [subscriptions,  setSubscriptions]  = useState([]);
+  const [users,              setUsers]              = useState([]);
+  const [categories,         setCategories]         = useState([]);
+  const [transactions,       setTransactions]       = useState([]);
+  const [subscriptions,      setSubscriptions]      = useState([]);
+  const [recurringExpenses,  setRecurringExpenses]  = useState([]);
   const [debts,          setDebts]          = useState([]);
   const [primas,         setPrimas]         = useState([]);
   const [isLoadingTxns,  setIsLoadingTxns]  = useState(true);
@@ -94,11 +98,15 @@ export function AppProvider({ children }) {
         });
       })
       .then(([usersData, catsData]) => {
-        // 3. Process pending subscriptions, debt installments and income transactions
-        //    (idempotent, safe every load).
+        // 3. Process pending subscriptions, recurring expenses, debt installments
+        //    and income transactions (idempotent, safe every load).
         return Promise.all([
           processSubscriptions(year, currentMonth).catch(err => {
             console.warn('Subscription auto-processing failed:', err);
+            return { created: 0 };
+          }),
+          processRecurringExpenses(year, currentMonth).catch(err => {
+            console.warn('Recurring expense auto-processing failed:', err);
             return { created: 0 };
           }),
           processDebtInstallments(year, currentMonth).catch(err => {
@@ -113,8 +121,8 @@ export function AppProvider({ children }) {
             console.warn('Prima auto-processing failed:', err);
             return { created: 0 };
           }),
-        ]).then(([subResult, debtResult, incomeResult, primaResult]) => {
-          const totalNew = (subResult.created ?? 0) + (debtResult.created ?? 0) + (incomeResult.created ?? 0) + (primaResult.created ?? 0);
+        ]).then(([subResult, recurResult, debtResult, incomeResult, primaResult]) => {
+          const totalNew = (subResult.created ?? 0) + (recurResult.created ?? 0) + (debtResult.created ?? 0) + (incomeResult.created ?? 0) + (primaResult.created ?? 0);
           if (totalNew > 0) {
             return getTransactionsDb({ year }).then(txns => {
               setTransactions(txns.map(t => mapTxn(t, catsData, usersData)));
@@ -129,6 +137,10 @@ export function AppProvider({ children }) {
     getSubscriptions()
       .then(subs => setSubscriptions(subs))
       .catch(err => console.warn('Failed to load subscriptions:', err));
+
+    getRecurringExpenses()
+      .then(r => setRecurringExpenses(r))
+      .catch(err => console.warn('Failed to load recurring expenses:', err));
 
     getDebts()
       .then(d => setDebts(d))
@@ -196,6 +208,17 @@ export function AppProvider({ children }) {
     setTransactions(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  // Marks a pending "gasto fijo" transaction as actually paid: stamps the real
+  // payment date (defaults to today) and clears isPending. The transaction
+  // already counted toward the month's spend while pending — this just makes
+  // the date real. Optionally pass a different amount if it ended up varying.
+  const completeTransaction = useCallback(async (id, { date, amount } = {}) => {
+    const fields = { is_pending: false, date: date || new Date().toISOString().slice(0, 10) };
+    if (amount != null) fields.amount = Number(amount);
+    const updated = await updateTransactionDb(id, fields);
+    setTransactions(prev => prev.map(t => t.id === id ? mapTxn(updated, categories, users) : t));
+  }, [categories, users]);
+
   // Re-fetch all categories (active + inactive) — used after bulk operations (migration).
   const reloadCategories = useCallback(async () => {
     try {
@@ -256,6 +279,28 @@ export function AppProvider({ children }) {
     setSubscriptions(prev => prev.map(s => s.id === updated.id ? updated : s));
   }, []);
 
+  // ── Recurring expense ("gasto fijo") state patchers ───────────────────────
+
+  const reloadRecurringExpenses = useCallback(async () => {
+    try {
+      setRecurringExpenses(await getRecurringExpenses());
+    } catch (err) {
+      console.error('Failed to reload recurring expenses:', err);
+    }
+  }, []);
+
+  const addRecurringExpenseLocal = useCallback((r) => {
+    setRecurringExpenses(prev => [...prev, r]);
+  }, []);
+
+  const removeRecurringExpenseLocal = useCallback((id) => {
+    setRecurringExpenses(prev => prev.filter(r => r.id !== id));
+  }, []);
+
+  const updateRecurringExpenseLocal = useCallback((updated) => {
+    setRecurringExpenses(prev => prev.map(r => r.id === updated.id ? updated : r));
+  }, []);
+
   // Re-fetch current-year transactions after a bulk operation (e.g. category migration).
   const reloadTransactions = useCallback(async () => {
     const year = new Date().getFullYear();
@@ -308,6 +353,7 @@ export function AppProvider({ children }) {
     categories,
     transactions,
     subscriptions,
+    recurringExpenses,
     debts,
     debtsBySubcategoryId,
     isLoadingTxns,
@@ -325,6 +371,7 @@ export function AppProvider({ children }) {
     addTransaction,
     updateTransaction,
     deleteTransaction,
+    completeTransaction,
 
     // Category management
     reloadCategories,
@@ -339,6 +386,12 @@ export function AppProvider({ children }) {
     addSubscriptionLocal,
     removeSubscriptionLocal,
     updateSubscriptionLocal,
+
+    // Recurring expense ("gasto fijo") management
+    reloadRecurringExpenses,
+    addRecurringExpenseLocal,
+    removeRecurringExpenseLocal,
+    updateRecurringExpenseLocal,
 
     // Debt management
     reloadDebts,
@@ -362,12 +415,13 @@ export function AppProvider({ children }) {
     chatHistory,
     setChatHistory,
   }), [
-    users, categories, transactions, subscriptions, isLoadingTxns, txnsError, getUser,
+    users, categories, transactions, subscriptions, recurringExpenses, isLoadingTxns, txnsError, getUser,
     userFilter,
-    addTransaction, updateTransaction, deleteTransaction,
+    addTransaction, updateTransaction, deleteTransaction, completeTransaction,
     reloadCategories, reloadTransactions,
     addCategoryLocal, addSubcategoryLocal, deactivateCategoryLocal, deactivateSubcategoryLocal,
     reloadSubscriptions, addSubscriptionLocal, removeSubscriptionLocal, updateSubscriptionLocal,
+    reloadRecurringExpenses, addRecurringExpenseLocal, removeRecurringExpenseLocal, updateRecurringExpenseLocal,
     debts, debtsBySubcategoryId, reloadDebts,
     primas, reloadPrimas, addPrimaLocal, updatePrimaLocal, removePrimaLocal,
     apiBudget, apiTrend, expensesCache, fetchExpenses, isLoadingApi, apiError,

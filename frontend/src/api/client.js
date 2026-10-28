@@ -228,6 +228,38 @@ export async function processSubscriptions(year, month) {
   return response.data; // { created: N }
 }
 
+// ── Supabase — Recurring expenses ("gastos fijos" with no fixed date) ─────────
+
+export async function getRecurringExpenses({ userId = null, includeInactive = false } = {}) {
+  const params = {};
+  if (userId) params.user_id = userId;
+  if (includeInactive) params.include_inactive = true;
+  const response = await api.get('/api/recurring-expenses', { params });
+  return response.data;
+}
+
+export async function createRecurringExpense(data) {
+  const response = await api.post('/api/recurring-expenses', data);
+  return response.data;
+}
+
+export async function updateRecurringExpense(id, data) {
+  const response = await api.put(`/api/recurring-expenses/${id}`, data);
+  return response.data;
+}
+
+export async function cancelRecurringExpense(id) {
+  const response = await api.delete(`/api/recurring-expenses/${id}`);
+  return response.data;
+}
+
+export async function processRecurringExpenses(year, month) {
+  const response = await api.post('/api/recurring-expenses/process', null, {
+    params: { year, month },
+  });
+  return response.data; // { created: N }
+}
+
 // ── Supabase — Income ─────────────────────────────────────────────────────────
 
 export async function getIncome(year, month, userId = null) {

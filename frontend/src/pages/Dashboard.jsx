@@ -12,6 +12,7 @@ import { AlertTriangle, ArrowDown, ArrowUp, PiggyBank, Plus, Sparkles, TrendingU
 import { useAppContext } from '../context/AppContext.jsx';
 import { filterTxns } from '../data/seed.js';
 import { getBudgetSummary } from '../api/client.js';
+import { computeAutoBudgetExtras, extraForCategory } from '../utils/autoBudget.js';
 import Avatar from '../components/Avatar.jsx';
 import DonutChart from '../components/DonutChart.jsx';
 import MonthNav from '../components/MonthNav.jsx';
@@ -41,7 +42,10 @@ const MONTHS_LONG  = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','
 // ---------------------------------------------------------------------------
 
 export default function Dashboard({ openTxnForm }) {
-  const { transactions, categories, subscriptions, userFilter, setUserFilter, getUser, isLoadingTxns } = useAppContext();
+  const {
+    transactions, categories, subscriptions, recurringExpenses, debts,
+    userFilter, setUserFilter, getUser, isLoadingTxns,
+  } = useAppContext();
 
   const now = new Date();
   const [year,  setYear]  = useState(now.getFullYear());
@@ -84,32 +88,53 @@ export default function Dashboard({ openTxnForm }) {
   const savings      = txnsMonth.filter(t => t.type === 'expense' && t.category === 'Ahorro').reduce((s, t) => s + t.amount, 0);
   const balance      = incomeTotal - expenseTotal;
 
+  // "Gastos fijos" = subscriptions, debt installments and "gastos fijos" templates —
+  // money that's owed no matter what, already counted from day 1 of the month
+  // (see db/queries.py process_pending_*). "Gastos variables" is everything else:
+  // regular category spending that fills up against a per-category max as the
+  // month goes on. Splitting these two apart is what makes "cuánto me queda"
+  // actually mean something — fijos never changes mid-month, so the real
+  // wiggle room is always just budgetVariable - expenseVariable.
+  const expenseFixed    = txnsMonth
+    .filter(t => t.type === 'expense' && (t.subscriptionId || t.debtId || t.recurringExpenseId))
+    .reduce((s, t) => s + t.amount, 0);
+  const expenseVariable = expenseTotal - expenseFixed;
+
   // ── Budget totals from Supabase summary ────────────────────────────────────
   // /api/summary/budget only returns manually-set budget rows, so we add the
-  // subscription auto-budget on top (same logic as Budget.jsx subsAmountForView).
+  // auto-budget contributions on top: subscriptions, "gastos fijos" and
+  // auto-pay debt installments. This mirrors Budget.jsx's totalBudget EXACTLY
+  // (via the shared autoBudget.js util) — they used to be computed separately
+  // here, which is why this total was consistently ~4M COP short: this page
+  // was missing auto-pay debt installments entirely, plus any subscription or
+  // "gasto fijo" billed to a category other than "Suscripciones".
   const subsCatId = useMemo(
     () => categories.find(c => c.name === 'Suscripciones')?.id,
     [categories],
   );
-  const subsAutoTotal = useMemo(() => {
-    if (!subsCatId) return 0;
-    const userId = userFilter !== 'all' ? userFilter : null;
-    return subscriptions
-      .filter(s => s.category_id === subsCatId)
-      .filter(s => !userId || !s.user_id || s.user_id === userId)
-      .reduce((sum, s) => sum + s.amount, 0);
-  }, [subscriptions, subsCatId, userFilter]);
+  const autoBudgetExtras = useMemo(() => computeAutoBudgetExtras({
+    subscriptions, recurringExpenses, debts, categories,
+    userFilter, year, month, subsCategoryId: subsCatId,
+  }), [subscriptions, recurringExpenses, debts, categories, userFilter, year, month, subsCatId]);
   // Exclude "Ingresos" (income tracking — never an expense budget) and
-  // "Suscripciones" (handled separately by subsAutoTotal to avoid double-counting
-  // any stale manual budget rows that may exist for that category).
+  // "Suscripciones" (its budget comes entirely from autoBudgetExtras.subsAmountForView,
+  // to avoid double-counting any stale manual budget rows for that category).
   const EXCLUDED_FROM_BUDGET = useMemo(
     () => new Set(['Ingresos', 'Suscripciones']),
     [],
   );
-  const budgetTotal = budgetSummary
+  // budgetVariable = the manually-set category caps only (what Budget.jsx calls
+  // "gastos variables"). budgetFixed = subs + gastos fijos + debt installments —
+  // this is what's "owed no matter what" this month, same number as expenseFixed
+  // above (barring an unplanned extra debt abono, which still counts as fixed).
+  const budgetVariable = budgetSummary
     .filter(c => !EXCLUDED_FROM_BUDGET.has(c.name))
-    .reduce((s, c) => s + (c.planned || 0), 0) + subsAutoTotal;
+    .reduce((s, c) => s + (c.planned || 0), 0);
+  const budgetFixed = autoBudgetExtras.totalExtra;
+  const budgetTotal = budgetVariable + budgetFixed;
   const budgetPct   = budgetTotal > 0 ? (expenseTotal / budgetTotal) * 100 : 0;
+  const fixedPct    = budgetFixed    > 0 ? (expenseFixed    / budgetFixed)    * 100 : 0;
+  const variablePct = budgetVariable > 0 ? (expenseVariable / budgetVariable) * 100 : 0;
   const daysInMonth = new Date(year, month, 0).getDate();
   const today       = (now.getMonth() + 1 === month && now.getFullYear() === year) ? now.getDate() : daysInMonth;
   const daysLeft    = daysInMonth - today;
@@ -165,12 +190,26 @@ export default function Dashboard({ openTxnForm }) {
   const barMax = Math.max(...barData.map(d => d.segments.reduce((s, x) => s + x.value, 0))) * 1.1 || 1;
 
   // ── Categories vs budget (from Supabase summary) ───────────────────────────
+  // Each row's "planned" adds the same per-category auto-budget extras (custom
+  // subs, gastos fijos, debt installments) used in budgetTotal above, so the
+  // per-category bars and the general bar always agree with each other.
   const catVsBudget = useMemo(() => {
     return budgetSummary
       .filter(c => !EXCLUDED_FROM_BUDGET.has(c.name))
+      .map(c => {
+        const catId = categories.find(cat => cat.name === c.name)?.id;
+        const extra = catId ? extraForCategory(autoBudgetExtras, catId) : 0;
+        const planned = (c.planned || 0) + extra;
+        return {
+          ...c,
+          planned,
+          remaining: planned - c.actual,
+          pct_used: planned > 0 ? Math.round((c.actual / planned) * 1000) / 10 : 0,
+        };
+      })
       .filter(c => c.planned > 0 || c.actual > 0)
       .sort((a, b) => b.pct_used - a.pct_used);
-  }, [budgetSummary, EXCLUDED_FROM_BUDGET]);
+  }, [budgetSummary, EXCLUDED_FROM_BUDGET, categories, autoBudgetExtras]);
 
   // ── AI insights (deterministic rules) ─────────────────────────────────────
   const aiInsights = useMemo(() => {
@@ -185,7 +224,12 @@ export default function Dashboard({ openTxnForm }) {
         });
       }
     });
-    const projected = (expenseTotal / Math.max(today, 1)) * daysInMonth;
+    // expenseFixed (subs, debt installments, "gastos fijos") is booked in full
+    // as soon as the month starts, so projecting it linearly by day would
+    // wildly overstate the month-end estimate early on. Only expenseVariable —
+    // the day-by-day spending — gets extrapolated; the fixed total is already
+    // a known, final number for the month.
+    const projected = expenseFixed + (expenseVariable / Math.max(today, 1)) * daysInMonth;
     if (projected > budgetTotal && budgetTotal > 0) {
       out.push({
         type: 'proj',
@@ -211,7 +255,7 @@ export default function Dashboard({ openTxnForm }) {
       });
     }
     return out.slice(0, 4);
-  }, [catVsBudget, expenseTotal, budgetTotal, expenseDelta, prevExpense, prevMonth, spendByCat, today, daysInMonth]);
+  }, [catVsBudget, budgetTotal, expenseFixed, expenseVariable, expenseDelta, prevExpense, prevMonth, spendByCat, today, daysInMonth]);
 
   const recent = txnsMonth.slice(0, 6);
 
@@ -276,7 +320,9 @@ export default function Dashboard({ openTxnForm }) {
         </div>
       </div>
 
-      {/* Budget bar */}
+      {/* Budget bar — split into Fijos (committed, counted from day 1) and
+          Variables (per-category cap that fills up with transactions), so
+          "cuánto me queda" actually means something instead of one opaque number. */}
       <div className="card" style={{ marginBottom: 20 }}>
         <div className="card-head">
           <div>
@@ -294,14 +340,43 @@ export default function Dashboard({ openTxnForm }) {
             </span>
           )}
         </div>
-        <div className="bar" style={{ height: 10 }}>
-          <div className="bar-fill" style={{
-            width: `${Math.min(budgetPct, 100)}%`,
-            background: budgetPct > 100 ? 'var(--red)' : budgetPct > 85 ? 'var(--amber)' : 'linear-gradient(90deg, #6366f1, #a78bfa)',
-          }} />
+
+        {/* Fijos — subscriptions, deudas automáticas y gastos fijos manuales.
+            Ya se cuentan desde el día 1, así no hayan ocurrido en la fecha exacta. */}
+        <div style={{ marginTop: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5 }}>
+            <span style={{ color: 'var(--text-dim)', fontWeight: 500 }}>🔒 Fijos <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(seguro este mes)</span></span>
+            <span className="mono" style={{ color: 'var(--text-dim)' }}>
+              {fmt(expenseFixed, { compact: true })} / {fmt(budgetFixed, { compact: true })}
+            </span>
+          </div>
+          <div className="bar" style={{ height: 6 }}>
+            <div className="bar-fill" style={{
+              width: `${Math.min(fixedPct, 100)}%`,
+              background: fixedPct > 100 ? 'var(--red)' : 'var(--amber)',
+            }} />
+          </div>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: 12, color: 'var(--text-mute)' }}>
-          <span>{fmt(Math.max(budgetTotal - expenseTotal, 0), { compact: true })} restante</span>
+
+        {/* Variables — presupuesto por categoría que se va llenando con las
+            transacciones del mes. Esta es la plata que realmente queda disponible. */}
+        <div style={{ marginTop: 12 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5 }}>
+            <span style={{ color: 'var(--text-dim)', fontWeight: 500 }}>📊 Variables <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(por categoría)</span></span>
+            <span className="mono" style={{ color: 'var(--text-dim)' }}>
+              {fmt(expenseVariable, { compact: true })} / {fmt(budgetVariable, { compact: true })}
+            </span>
+          </div>
+          <div className="bar" style={{ height: 6 }}>
+            <div className="bar-fill" style={{
+              width: `${Math.min(variablePct, 100)}%`,
+              background: variablePct > 100 ? 'var(--red)' : variablePct > 85 ? 'var(--amber)' : 'linear-gradient(90deg, #6366f1, #a78bfa)',
+            }} />
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12, fontSize: 12, color: 'var(--text-mute)' }}>
+          <span>{fmt(Math.max(budgetVariable - expenseVariable, 0), { compact: true })} libres en variables</span>
           <span>Faltan {Math.max(daysLeft, 0)} días</span>
         </div>
       </div>

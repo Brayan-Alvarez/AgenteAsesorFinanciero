@@ -606,6 +606,79 @@ ALTER TABLE transactions ADD COLUMN IF NOT EXISTS subscription_id uuid REFERENCE
 - [x] `frontend/src/pages/Budget.jsx` — pestaña "Suscripciones": cards, form, KPIs, anotación en filas de presupuesto
 - [x] `frontend/src/pages/Transactions.jsx` — badge "🔄 sub" en transacciones automáticas
 
+### Phase 10 — Gastos fijos vs variables + fix de presupuesto en Dashboard ✅ COMPLETE
+*El Dashboard separa claramente dos tipos de gasto: **Fijos** (lo que sí o sí hay que pagar este
+mes — suscripciones, cuotas de deudas automáticas, y "gastos fijos" manuales sin fecha — se
+cuenta desde el día 1 aunque no haya ocurrido en la fecha exacta) y **Variables** (presupuesto
+por categoría, tal cual existía, que se va llenando con las transacciones del mes).*
+
+**Bug corregido — presupuesto del Dashboard ~4M COP por debajo del real:**
+Dashboard.jsx calculaba su propio total de presupuesto por separado del de Budget.jsx. Budget.jsx
+sumaba presupuesto manual + suscripciones + suscripciones en categoría custom + cuotas de deudas
+con auto-pago. Dashboard.jsx solo sumaba presupuesto manual + suscripciones en la categoría
+"Suscripciones" — le faltaban por completo las cuotas de deudas automáticas (normalmente el
+monto más grande) y las suscripciones en categorías distintas a "Suscripciones". Se centralizó
+esa lógica en `frontend/src/utils/autoBudget.js`, usada ahora por ambas páginas, para que no
+puedan volver a desincronizarse.
+
+**Gastos fijos contados desde el día 1 (antes esperaban a la fecha exacta):**
+`process_pending_subscriptions` y `process_pending_debt_installments` esperaban a que llegara
+el día de cobro/cuota del mes actual antes de crear la transacción. Ahora se crean de inmediato
+al iniciar el mes (conservando la fecha nominal para el registro) — así "cuánto me queda del
+presupuesto" es preciso todo el mes, no solo después de que pasa la fecha.
+
+**NEW — "Gastos fijos" manuales (sin fecha fija, ej. pago a la empleada):**
+A diferencia de una suscripción (que tiene `billing_day`), un gasto fijo manual se paga todos los
+meses pero sin día fijo. El 1 de cada mes se crea una transacción **pendiente** (`is_pending=true`)
+por el monto configurado — ya cuenta como gasto del mes — y en Transacciones aparece con ⏳ y un
+botón "Marcar pagado" que le pone la fecha de hoy y la saca de "pendiente".
+
+**SQL migration requerida en Supabase (ejecutar una vez):**
+```sql
+-- Tabla de gastos fijos manuales (sin fecha de cobro fija)
+CREATE TABLE recurring_expenses (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name           text NOT NULL,
+  amount         int  NOT NULL,
+  category_id    uuid REFERENCES categories(id),
+  subcategory_id uuid REFERENCES subcategories(id),
+  user_id        uuid REFERENCES users(id),
+  icon           text NOT NULL DEFAULT '📌',
+  color          text NOT NULL DEFAULT '#f59e0b',
+  is_active      boolean NOT NULL DEFAULT true,
+  start_date     date NOT NULL DEFAULT CURRENT_DATE,
+  end_date       date,
+  notes          text,
+  created_at     timestamptz DEFAULT now()
+);
+
+-- Columnas en transactions para soportar gastos fijos pendientes
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS recurring_expense_id uuid REFERENCES recurring_expenses(id);
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS is_pending boolean NOT NULL DEFAULT false;
+```
+
+**Cambios implementados:**
+- [x] `db/queries.py` — quita el guard de "esperar la fecha" en `process_pending_subscriptions`
+      y `process_pending_debt_installments`; nueva sección `recurring_expenses` (`get/create/
+      update/cancel_recurring_expense`, `process_pending_recurring_expenses`)
+- [x] `api/models.py` — `RecurringExpenseCreate/Update`; `is_pending` en `TransactionUpdate`
+- [x] NEW `api/routes/recurring_expenses.py` — CRUD + POST /process
+- [x] `api/main.py` — registra `recurring_expenses_router`
+- [x] NEW `frontend/src/utils/autoBudget.js` — única fuente de verdad para el presupuesto
+      automático (subs + gastos fijos + cuotas de deudas), usada por Dashboard y Budget
+- [x] `frontend/src/api/client.js` — `getRecurringExpenses`, `createRecurringExpense`,
+      `updateRecurringExpense`, `cancelRecurringExpense`, `processRecurringExpenses`
+- [x] `frontend/src/context/AppContext.jsx` — carga y auto-procesa gastos fijos del mes actual;
+      `completeTransaction()` para marcar una pendiente como pagada; patchers de gastos fijos
+- [x] `frontend/src/pages/Dashboard.jsx` — presupuesto corregido; tarjeta "Gastos vs presupuesto"
+      dividida en Fijos/Variables; proyección del mes ya no se distorsiona por el booking día 1
+- [x] `frontend/src/pages/Budget.jsx` — pestaña "Gastos fijos": cards, form, KPIs; badges de
+      "gastos fijos" en las filas de categoría (igual que suscripciones/deudas)
+- [x] `frontend/src/pages/Transactions.jsx` — badge "⏳ pendiente" / "📌 fijo" + botón "Marcar
+      pagado"
+- [x] fix (hallazgo lateral, sin relación con lo anterior): `Budget.jsx` no importaba `updateDebt`
+      — editar una deuda lanzaba un error en tiempo de ejecución
+
 ---
 
 ## How to Run Locally

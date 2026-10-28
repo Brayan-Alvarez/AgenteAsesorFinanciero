@@ -9,20 +9,22 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Edit2, Plus, RefreshCw, Trash2, TrendingUp, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Edit2, Pin, Plus, RefreshCw, Trash2, TrendingUp, X } from 'lucide-react';
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { filterTxns } from '../data/seed.js';
 import {
   getBudgetSupabase, upsertBudget,
-  getDebts, createDebt, deleteDebt, addDebtPayment, deleteDebtPayment,
+  getDebts, createDebt, updateDebt, deleteDebt, addDebtPayment, deleteDebtPayment,
   createCategory, deleteCategory, createSubcategory, deleteSubcategory,
   migrateCategory,
   createSubscription, updateSubscription, cancelSubscription, processSubscriptions,
+  createRecurringExpense, updateRecurringExpense, cancelRecurringExpense, processRecurringExpenses,
   getIncome, upsertIncome, getIncomeHistory, seedIncomeHistory,
   createPrima, updatePrima, deletePrima, processPrimas,
 } from '../api/client.js';
 import { fmt } from './Dashboard.jsx';
+import { computeAutoBudgetExtras } from '../utils/autoBudget.js';
 import Avatar from '../components/Avatar.jsx';
 import CategorySelector from '../components/CategorySelector.jsx';
 import EmojiPicker from '../components/EmojiPicker.jsx';
@@ -1363,6 +1365,345 @@ function SubscriptionCard({ sub, users, categories, onEdit, onCancel }) {
   );
 }
 
+const FIXED_COLORS = ['#f59e0b','#6366f1','#ec4899','#f97316','#22c55e','#06b6d4','#8b5cf6','#ef4444'];
+
+// ── Recurring expense ("gasto fijo") form — create ───────────────────────────
+// Unlike a subscription, there's no billing_day: the amount is owed every
+// month but on no particular day — the transaction starts "pendiente" on the
+// 1st and gets its real date only once the user marks it as paid.
+function RecurringExpenseForm({ users, categories, onSave, onCancel }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [form, setForm] = useState({
+    icon: '📌', name: '', amount: '',
+    category_id: '', subcategory_id: null,  // '' = auto "Gastos varios"
+    user_id: users[0]?.id ?? '',
+    color: FIXED_COLORS[0], start_date: today, notes: '',
+  });
+  const [saving, setSaving] = useState(false);
+  const [error,  setError]  = useState(null);
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.name.trim() || !form.amount) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave({
+        ...form,
+        name:           form.name.trim(),
+        amount:         Number(form.amount),
+        category_id:    form.category_id || null,    // null → backend uses "Gastos varios"
+        subcategory_id: form.subcategory_id || null,
+        user_id:        form.user_id || null,
+        notes:          form.notes.trim() || null,
+      });
+    } catch (err) {
+      setError(err?.response?.data?.detail ?? err?.message ?? 'Error desconocido');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit}>
+      <div style={{
+        fontSize: 12, color: 'var(--text-mute)', marginBottom: 16,
+        padding: '8px 12px', background: 'var(--bg-2)', borderRadius: 6,
+      }}>
+        Para gastos que pagas todos los meses sin falta pero sin un día fijo (ej. pago a la empleada).
+        Aparecerá como "pendiente" desde el día 1 — ya cuenta en el gasto del mes — y lo marcas como
+        pagado cuando realmente lo hagas.
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '64px 1fr', gap: 12 }}>
+        <div className="field">
+          <label className="field-label">Icono</label>
+          <EmojiPicker value={form.icon} onChange={v => set('icon', v)} />
+        </div>
+        <div className="field">
+          <label className="field-label">Nombre del gasto</label>
+          <input className="input" value={form.name} onChange={e => set('name', e.target.value)}
+            placeholder="Ej: Pago a Maria, mesada hijo" autoFocus required />
+        </div>
+      </div>
+
+      <div className="field">
+        <label className="field-label">Monto mensual (COP)</label>
+        <input type="number" className="input mono" value={form.amount}
+          onChange={e => set('amount', e.target.value)} placeholder="0" min="1" required />
+      </div>
+
+      {/* Category: empty = auto "Gastos varios", or pick any category */}
+      <div className="field">
+        <label className="field-label">
+          Categoría <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(vacío = "Gastos varios")</span>
+        </label>
+        <CategorySelector
+          categories={categories}
+          categoryId={form.category_id}
+          subcategoryId={form.subcategory_id}
+          onChange={(catId, subId) => setForm(f => ({ ...f, category_id: catId, subcategory_id: subId }))}
+          placeholder="Gastos varios (automático)"
+          allowClear
+        />
+      </div>
+
+      {users.length > 0 && (
+        <div className="field">
+          <label className="field-label">
+            Asignar a <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(opcional)</span>
+          </label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn"
+              style={{ flex: 1, justifyContent: 'center', borderColor: !form.user_id ? 'var(--primary)' : 'var(--border)', background: !form.user_id ? 'var(--surface-2)' : 'var(--bg-2)', fontSize: 13 }}
+              onClick={() => set('user_id', '')}>
+              Pareja
+            </button>
+            {users.map(u => (
+              <button key={u.id} type="button" className="btn"
+                style={{ flex: 1, justifyContent: 'center', borderColor: form.user_id === u.id ? u.color : 'var(--border)', background: form.user_id === u.id ? 'var(--surface-2)' : 'var(--bg-2)' }}
+                onClick={() => set('user_id', u.id)}>
+                <Avatar user={u} /> {u.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="field">
+        <label className="field-label">Color</label>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {FIXED_COLORS.map(c => (
+            <button key={c} type="button" onClick={() => set('color', c)}
+              style={{ width: 28, height: 28, borderRadius: '50%', background: c, border: 'none', cursor: 'pointer', outline: form.color === c ? `3px solid ${c}` : '3px solid transparent', outlineOffset: 2 }} />
+          ))}
+        </div>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <div className="field">
+          <label className="field-label">Desde</label>
+          <input type="date" className="input" value={form.start_date} onChange={e => set('start_date', e.target.value)} />
+        </div>
+        <div className="field">
+          <label className="field-label">Notas <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(opcional)</span></label>
+          <input className="input" value={form.notes} onChange={e => set('notes', e.target.value)} placeholder="Ej: Salario mensual empleada" />
+        </div>
+      </div>
+
+      {error && (
+        <div style={{ color: 'var(--red)', fontSize: 13, padding: '8px 12px', background: 'rgba(239,68,68,0.1)', borderRadius: 6, marginBottom: 8 }}>
+          {error}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
+        <button type="button" className="btn ghost" onClick={onCancel}>Cancelar</button>
+        <button type="submit" className="btn primary" disabled={saving}>
+          {saving ? 'Guardando…' : <><Plus size={14} /> Crear gasto fijo</>}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// ── Recurring expense edit form ───────────────────────────────────────────────
+function RecurringExpenseEditForm({ item, users, categories, onSave, onCancel }) {
+  const [form, setForm] = useState({
+    icon:           item.icon,
+    name:           item.name,
+    amount:         String(item.amount),
+    category_id:    item.category_id ?? '',
+    subcategory_id: item.subcategory_id ?? null,
+    user_id:        item.user_id ?? '',
+    color:          item.color,
+    notes:          item.notes ?? '',
+  });
+  const [saving, setSaving] = useState(false);
+  const [error,  setError]  = useState(null);
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!form.name.trim() || !form.amount) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave({
+        icon:           form.icon,
+        name:           form.name.trim(),
+        amount:         Number(form.amount),
+        category_id:    form.category_id || null,
+        subcategory_id: form.subcategory_id || null,
+        user_id:        form.user_id || null,
+        color:          form.color,
+        notes:          form.notes.trim() || null,
+      });
+    } catch (err) {
+      setError(err?.response?.data?.detail ?? err?.message ?? 'Error desconocido');
+      setSaving(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit}>
+      <div style={{
+        fontSize: 12, color: 'var(--text-mute)', marginBottom: 16,
+        padding: '8px 12px', background: 'var(--bg-2)', borderRadius: 6,
+      }}>
+        Los cambios aplican a la transacción pendiente del mes actual (si aún no se marcó como pagada)
+        y a los meses futuros. Las ya pagadas conservan su monto original.
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '64px 1fr', gap: 12 }}>
+        <div className="field">
+          <label className="field-label">Icono</label>
+          <EmojiPicker value={form.icon} onChange={v => set('icon', v)} />
+        </div>
+        <div className="field">
+          <label className="field-label">Nombre</label>
+          <input className="input" value={form.name} onChange={e => set('name', e.target.value)}
+            placeholder="Ej: Pago a Maria" autoFocus required />
+        </div>
+      </div>
+
+      <div className="field">
+        <label className="field-label">Monto mensual (COP)</label>
+        <input type="number" className="input mono" value={form.amount}
+          onChange={e => set('amount', e.target.value)} placeholder="0" min="1" required />
+      </div>
+
+      <div className="field">
+        <label className="field-label">
+          Categoría <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(vacío = "Gastos varios")</span>
+        </label>
+        <CategorySelector
+          categories={categories}
+          categoryId={form.category_id}
+          subcategoryId={form.subcategory_id}
+          onChange={(catId, subId) => setForm(f => ({ ...f, category_id: catId, subcategory_id: subId }))}
+          placeholder="Gastos varios (automático)"
+          allowClear
+        />
+      </div>
+
+      {users.length > 0 && (
+        <div className="field">
+          <label className="field-label">
+            Asignar a <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(opcional)</span>
+          </label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn"
+              style={{ flex: 1, justifyContent: 'center', fontSize: 13,
+                borderColor: !form.user_id ? 'var(--primary)' : 'var(--border)',
+                background:  !form.user_id ? 'var(--surface-2)' : 'var(--bg-2)' }}
+              onClick={() => set('user_id', '')}>
+              Pareja
+            </button>
+            {users.map(u => (
+              <button key={u.id} type="button" className="btn"
+                style={{ flex: 1, justifyContent: 'center',
+                  borderColor: form.user_id === u.id ? u.color : 'var(--border)',
+                  background:  form.user_id === u.id ? 'var(--surface-2)' : 'var(--bg-2)' }}
+                onClick={() => set('user_id', u.id)}>
+                <Avatar user={u} /> {u.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="field">
+        <label className="field-label">Color</label>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {FIXED_COLORS.map(c => (
+            <button key={c} type="button" onClick={() => set('color', c)}
+              style={{ width: 28, height: 28, borderRadius: '50%', background: c, border: 'none',
+                cursor: 'pointer', outline: form.color === c ? `3px solid ${c}` : '3px solid transparent',
+                outlineOffset: 2 }} />
+          ))}
+        </div>
+      </div>
+
+      <div className="field">
+        <label className="field-label">Notas <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(opcional)</span></label>
+        <input className="input" value={form.notes} onChange={e => set('notes', e.target.value)}
+          placeholder="Ej: Salario mensual empleada" />
+      </div>
+
+      {error && (
+        <div style={{ color: 'var(--red)', fontSize: 13, padding: '8px 12px',
+          background: 'rgba(239,68,68,0.1)', borderRadius: 6, marginBottom: 8 }}>
+          {error}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
+        <button type="button" className="btn ghost" onClick={onCancel}>Cancelar</button>
+        <button type="submit" className="btn primary" disabled={saving}>
+          {saving ? 'Guardando…' : <><Check size={14} /> Guardar cambios</>}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+// ── Recurring expense card ────────────────────────────────────────────────────
+function RecurringExpenseCard({ item, users, categories, onEdit, onCancel }) {
+  const user      = users.find(u => u.id === item.user_id);
+  const cat       = categories.find(c => c.id === item.category_id);
+  const startDate = new Date(item.start_date + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  return (
+    <div className="card" style={{ borderLeft: `4px solid ${item.color}`, padding: 0, overflow: 'hidden' }}>
+      <div style={{ padding: '16px 18px' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: 10 }}>
+          <div style={{
+            width: 42, height: 42, borderRadius: 10, flexShrink: 0,
+            background: item.color + '22', color: item.color,
+            display: 'grid', placeItems: 'center', fontSize: 20,
+          }}>
+            {item.icon}
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontWeight: 600, fontSize: 15 }}>{item.name}</span>
+              <span className="mono" style={{ fontWeight: 700, fontSize: 16, flexShrink: 0 }}>
+                {fmt(item.amount, { compact: true })}<span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-mute)' }}>/mes</span>
+              </span>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-mute)', marginTop: 3, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span>Sin fecha fija · se marca como pagado</span>
+              {user
+                ? <span style={{ color: user.color, display: 'flex', alignItems: 'center', gap: 4 }}><Avatar user={user} />{user.name}</span>
+                : <span>Pareja</span>}
+              {cat && (
+                <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span>{cat.icon}</span>
+                  <span style={{ color: cat.color }}>{cat.name}</span>
+                </span>
+              )}
+              <span style={{ fontSize: 11 }}>Desde {startDate}</span>
+            </div>
+            {item.notes && (
+              <div style={{ fontSize: 12, color: 'var(--text-mute)', marginTop: 3 }}>{item.notes}</div>
+            )}
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <button className="btn" style={{ fontSize: 12 }} onClick={() => onEdit(item)}>
+            <Edit2 size={13} /> Editar
+          </button>
+          <button className="btn" style={{ color: 'var(--red)', fontSize: 12 }} onClick={() => onCancel(item)}>
+            <X size={13} /> Eliminar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── Prima form (create / edit) ────────────────────────────────────────────────
 const MONTHS_PRIMA = ['Enero','Febrero','Marzo','Abril','Mayo','Junio',
   'Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
@@ -1707,10 +2048,11 @@ function UserIncomeCard({ user, amount, primaTotal, budgetForUser, totalIncome,
 // ── Main component ────────────────────────────────────────────────────────────
 export default function Budget() {
   const {
-    users, categories, transactions, subscriptions, debts: allDebts, userFilter, setUserFilter,
+    users, categories, transactions, subscriptions, recurringExpenses, debts: allDebts, userFilter, setUserFilter,
     reloadCategories, reloadTransactions,
     addCategoryLocal, addSubcategoryLocal, deactivateCategoryLocal, deactivateSubcategoryLocal,
     addSubscriptionLocal, removeSubscriptionLocal, updateSubscriptionLocal,
+    addRecurringExpenseLocal, removeRecurringExpenseLocal, updateRecurringExpenseLocal,
     primas, addPrimaLocal, updatePrimaLocal, removePrimaLocal,
   } = useAppContext();
 
@@ -1755,6 +2097,8 @@ export default function Budget() {
   const [subFormCat,    setSubFormCat]    = useState(null); // category object for subcategory form
   const [subFormError,  setSubFormError]  = useState(null);
   const [subFormSaving, setSubFormSaving] = useState(false);
+  const [showFixedForm, setShowFixedForm] = useState(false); // recurring-expense creation modal
+  const [editingFixed,  setEditingFixed]  = useState(null);  // recurring expense being edited
 
   // Prima modal state
   const [showPrimaForm,    setShowPrimaForm]    = useState(false);
@@ -1898,15 +2242,6 @@ export default function Budget() {
     [activeCategories],
   );
 
-  // Only subscriptions that actually live in the "Suscripciones" category count
-  // toward its auto-budget. Custom-category subs affect their own category's spending.
-  const totalMonthlySubscriptions = useMemo(
-    () => subscriptions
-      .filter(sub => subscriptionsCat && sub.category_id === subscriptionsCat.id)
-      .reduce((s, sub) => s + sub.amount, 0),
-    [subscriptions, subscriptionsCat],
-  );
-
   // Per-user totals — same filter: only "Suscripciones" category subs.
   // Subs with no owner (user_id = null / "Pareja") appear in every individual
   // user's budget — they're shared costs so each person sees them.
@@ -1926,113 +2261,35 @@ export default function Budget() {
     return map;
   }, [subscriptions, subscriptionsCat, users]);
 
+  // Auto-budget contributions (subscriptions, "gastos fijos" and auto-pay debt
+  // installments) that aren't manually entered budget rows — see autoBudget.js.
+  // Computed twice: once respecting the current userFilter (for the Budget tab
+  // display) and once for all users (for the income tab, which always needs
+  // the household total regardless of who's selected).
+  const autoBudgetExtrasForView = useMemo(() => computeAutoBudgetExtras({
+    subscriptions, recurringExpenses, debts: allDebts, categories,
+    userFilter, year, month, subsCategoryId: subscriptionsCat?.id,
+  }), [subscriptions, recurringExpenses, allDebts, categories, userFilter, year, month, subscriptionsCat]);
+
+  const autoBudgetExtrasAllUsers = useMemo(() => computeAutoBudgetExtras({
+    subscriptions, recurringExpenses, debts: allDebts, categories,
+    userFilter: 'all', year, month, subsCategoryId: subscriptionsCat?.id,
+  }), [subscriptions, recurringExpenses, allDebts, categories, year, month, subscriptionsCat]);
+
   // How much of the subscription total belongs to the currently selected user/view.
-  // All-users view → full household total. Individual view → only that user's subs.
-  const subsAmountForView = useMemo(() => {
-    if (userFilter === 'all') return totalMonthlySubscriptions;
-    return subscriptionsByUser[userFilter] || 0;
-  }, [userFilter, subscriptionsByUser, totalMonthlySubscriptions]);
+  const subsAmountForView         = autoBudgetExtrasForView.subsAmountForView;
+  const customSubAmountByCategory = autoBudgetExtrasForView.customSubAmountByCategory;
+  const recurringAmountByCategory = autoBudgetExtrasForView.recurringAmountByCategory;
+  const debtBudgetByCategory      = autoBudgetExtrasForView.debtBudgetByCategory;
 
-  // Custom-category subs: auto-budget contribution per category, respecting userFilter.
-  // Excludes subs in "Suscripciones" (those are handled by subsAmountForView above).
-  // Individual view: only subs owned by the selected user.
-  // All-users view: all subs regardless of owner.
-  const customSubAmountByCategory = useMemo(() => {
-    const map = {};
-    subscriptions
-      .filter(sub => !subscriptionsCat || sub.category_id !== subscriptionsCat.id)
-      .forEach(sub => {
-        if (!sub.category_id) return;
-        if (userFilter !== 'all' && sub.user_id !== userFilter) return;
-        map[sub.category_id] = (map[sub.category_id] || 0) + sub.amount;
-      });
-    return map;
-  }, [subscriptions, subscriptionsCat, userFilter]);
-
-  const totalCustomSubsForView = useMemo(
-    () => Object.values(customSubAmountByCategory).reduce((s, v) => s + v, 0),
-    [customSubAmountByCategory],
-  );
-
-  // Household total of custom-category subs — used in income tab (always all users).
-  const totalCustomSubsAllUsers = useMemo(
-    () => subscriptions
-      .filter(sub => !subscriptionsCat || sub.category_id !== subscriptionsCat.id)
-      .reduce((s, sub) => s + sub.amount, 0),
-    [subscriptions, subscriptionsCat],
-  );
-
-  // ── Debt auto-budget: monthly installment amounts per category ─────────────
-  // Mirrors the subscription auto-budget pattern. Each active auto-pay debt
-  // contributes its monthly total (1 or 2 installments) to the budget of
-  // whatever category its subcategory lives under (usually "Finanzas y deudas").
-  // Individual view: only debts owned by the selected user.
-  // All-users view: all active debts.
-  const debtBudgetByCategory = useMemo(() => {
-    const map = {};
-    // Build subcategory_id → category_id lookup from loaded categories
-    const subToCat = {};
-    categories.forEach(cat => {
-      (cat.subcategories || []).forEach(sub => { subToCat[sub.id] = cat.id; });
-    });
-
-    (allDebts || []).forEach(debt => {
-      if (!debt.auto_pay || debt.status !== 'active' || !debt.installment_amount) return;
-      if (debt.pending_amount <= 0) return;
-      if (userFilter !== 'all' && debt.user_id && debt.user_id !== userFilter) return;
-
-      // Only apply auto-budget from the month the debt was created — avoids inflating
-      // past months where the user had already budgeted for the debt manually.
-      if (debt.created_at) {
-        const created = new Date(debt.created_at);
-        const createdYear  = created.getFullYear();
-        const createdMonth = created.getMonth() + 1;
-        if (year < createdYear || (year === createdYear && month < createdMonth)) return;
-      }
-
-      const monthly = debt.installment_amount +
-        (debt.payment_day_2 ? (debt.installment_amount_2 || debt.installment_amount) : 0);
-
-      // Resolve category via subcategory lookup
-      const catId = debt.subcategory_id ? subToCat[debt.subcategory_id] : null;
-      if (catId) map[catId] = (map[catId] || 0) + monthly;
-    });
-    return map;
-  }, [allDebts, categories, userFilter, year, month]);
-
-  const totalDebtBudgetForView = useMemo(
-    () => Object.values(debtBudgetByCategory).reduce((s, v) => s + v, 0),
-    [debtBudgetByCategory],
-  );
-
-  const totalDebtBudgetAllUsers = useMemo(() => {
-    const subToCat = {};
-    categories.forEach(cat => {
-      (cat.subcategories || []).forEach(sub => { subToCat[sub.id] = cat.id; });
-    });
-    const map = {};
-    (allDebts || []).forEach(debt => {
-      if (!debt.auto_pay || debt.status !== 'active' || !debt.installment_amount) return;
-      if (debt.pending_amount <= 0) return;
-      // Same created_at guard as debtBudgetByCategory
-      if (debt.created_at) {
-        const created = new Date(debt.created_at);
-        const createdYear  = created.getFullYear();
-        const createdMonth = created.getMonth() + 1;
-        if (year < createdYear || (year === createdYear && month < createdMonth)) return;
-      }
-      const monthly = debt.installment_amount +
-        (debt.payment_day_2 ? (debt.installment_amount_2 || debt.installment_amount) : 0);
-      const catId = debt.subcategory_id ? subToCat[debt.subcategory_id] : null;
-      if (catId) map[catId] = (map[catId] || 0) + monthly;
-    });
-    return Object.values(map).reduce((s, v) => s + v, 0);
-  }, [allDebts, categories, year, month]);
+  // Household totals — used in the income tab and "Gastos fijos" tab (always all users).
+  const totalMonthlySubscriptions = autoBudgetExtrasAllUsers.subsAmountForView;
+  const totalRecurringAllUsers    = autoBudgetExtrasAllUsers.totalRecurringForView;
 
   const totalBudget = useMemo(() => {
     const manual = Object.values(budgetMap).reduce((s, v) => s + (userFilter === 'all' ? v.total : v), 0);
-    return manual + (subscriptionsCat ? subsAmountForView : 0) + totalCustomSubsForView + totalDebtBudgetForView;
-  }, [budgetMap, userFilter, subscriptionsCat, subsAmountForView, totalCustomSubsForView, totalDebtBudgetForView]);
+    return manual + autoBudgetExtrasForView.totalExtra;
+  }, [budgetMap, userFilter, autoBudgetExtrasForView]);
 
   // All-users budget total — used in income tab regardless of who is selected.
   const totalBudgetAllUsers = useMemo(() => {
@@ -2041,8 +2298,8 @@ export default function Budget() {
       .filter(r => !ingresosCatId || r.category_id !== ingresosCatId)
       .forEach(r => { catTotals[r.category_id] = (catTotals[r.category_id] || 0) + r.amount; });
     const manual = Object.values(catTotals).reduce((s, v) => s + v, 0);
-    return manual + (subscriptionsCat ? totalMonthlySubscriptions : 0) + totalCustomSubsAllUsers + totalDebtBudgetAllUsers;
-  }, [allBudgetRows, ingresosCatId, subscriptionsCat, totalMonthlySubscriptions, totalCustomSubsAllUsers, totalDebtBudgetAllUsers]);
+    return manual + autoBudgetExtrasAllUsers.totalExtra;
+  }, [allBudgetRows, ingresosCatId, autoBudgetExtrasAllUsers]);
   const totalSpent  = useMemo(() => Object.values(spentByCategory).reduce((s, v) => s + v, 0), [spentByCategory]);
 
   // True when the user is viewing a month strictly before today's month.
@@ -2192,6 +2449,32 @@ export default function Budget() {
     } catch (err) { console.error('Failed to cancel subscription:', err); }
   };
 
+  // ── Recurring expense ("gasto fijo") actions ─────────────────────────────────
+  const handleCreateRecurringExpense = async (data) => {
+    const created = await createRecurringExpense(data);
+    setShowFixedForm(false);
+    addRecurringExpenseLocal(created);
+    // Create this month's pending transaction immediately so it shows up
+    // right away instead of waiting for the next page load.
+    await processRecurringExpenses(year, month).catch(() => {});
+    await reloadTransactions();
+  };
+
+  const handleEditRecurringExpense = async (data) => {
+    const updated = await updateRecurringExpense(editingFixed.id, data);
+    updateRecurringExpenseLocal(updated);
+    setEditingFixed(null);
+    await reloadTransactions();
+  };
+
+  const handleCancelRecurringExpense = async (r) => {
+    if (!confirm(`¿Eliminar el gasto fijo "${r.name}"?\n\nSe guardará la fecha para preservar el historial. Las transacciones ya creadas no se eliminarán.`)) return;
+    try {
+      const cancelled = await cancelRecurringExpense(r.id);
+      removeRecurringExpenseLocal(cancelled.id);
+    } catch (err) { console.error('Failed to cancel recurring expense:', err); }
+  };
+
   // ── Income actions ───────────────────────────────────────────────────────────
   const handleIncomeSave = useCallback(async (userId, amount) => {
     // Optimistic update
@@ -2265,6 +2548,11 @@ export default function Budget() {
         map[uid] = (map[uid] || 0) + amt;
       });
     }
+    // Add each user's own "gastos fijos" (recurring, no fixed date)
+    recurringExpenses.forEach(r => {
+      if (!r.user_id) return; // shared ones have no individual owner to attribute to
+      map[r.user_id] = (map[r.user_id] || 0) + r.amount;
+    });
     // Add auto-pay debt installments per owner (same created_at guard as debtBudgetByCategory)
     (allDebts || []).forEach(debt => {
       if (!debt.auto_pay || debt.status !== 'active' || !debt.installment_amount) return;
@@ -2281,7 +2569,7 @@ export default function Budget() {
       map[debt.user_id] = (map[debt.user_id] || 0) + monthly;
     });
     return map;
-  }, [allBudgetRows, subscriptionsCat, subscriptionsByUser, allDebts, year, month]);
+  }, [allBudgetRows, subscriptionsCat, subscriptionsByUser, recurringExpenses, allDebts, year, month]);
 
   const totalPending = debts.reduce((s, d) => s + d.pending_amount, 0);
   const totalDebt    = debts.reduce((s, d) => s + d.total_amount, 0);
@@ -2364,6 +2652,19 @@ export default function Budget() {
             </span>
           )}
         </button>
+        <button className={tab === 'fixed'  ? 'active' : ''} onClick={() => setTab('fixed')}>
+          <Pin size={13} style={{ marginRight: 5 }} />
+          Gastos fijos
+          {recurringExpenses.length > 0 && (
+            <span style={{
+              marginLeft: 6, background: 'var(--amber)', color: '#1a1a1a',
+              fontSize: 10, fontWeight: 700, borderRadius: 99,
+              padding: '1px 6px', lineHeight: 1.6,
+            }}>
+              {recurringExpenses.length}
+            </span>
+          )}
+        </button>
       </div>
 
       {/* ── BUDGET TAB ────────────────────────────────────────────────────────── */}
@@ -2442,9 +2743,11 @@ export default function Budget() {
               const manualBudget    = isSubsCat ? 0 : getBudgetAmount(cat.id);
               // Auto-budget from custom-category subscriptions for this category.
               const customSubForCat = isSubsCat ? 0 : (customSubAmountByCategory[cat.id] ?? 0);
+              // Auto-budget from "gastos fijos" (recurring, no fixed date) for this category.
+              const recurForCat     = isSubsCat ? 0 : (recurringAmountByCategory[cat.id] ?? 0);
               // Auto-budget from active auto-pay debt installments for this category.
               const debtForCat      = isSubsCat ? 0 : (debtBudgetByCategory[cat.id] ?? 0);
-              const budgeted = isSubsCat ? subsAmountForView : manualBudget + customSubForCat + debtForCat;
+              const budgeted = isSubsCat ? subsAmountForView : manualBudget + customSubForCat + recurForCat + debtForCat;
               // For the all-users breakdown column, use subscriptionsByUser for the subs category
               // (no manual budget rows exist for it, so byUser would otherwise be empty).
               const byUser   = userFilter === 'all' ? (budgetMap[cat.id]?.byUser ?? {}) : null;
@@ -2502,6 +2805,21 @@ export default function Budget() {
                               <RefreshCw size={10} style={{ color: 'var(--primary)', flexShrink: 0 }} />
                               <span style={{ fontSize: 11, color: 'var(--primary)' }}>
                                 {catSubs.length} recurrente{catSubs.length !== 1 ? 's' : ''} · automático
+                              </span>
+                            </div>
+                          ) : null;
+                        })()}
+                        {/* Auto-budget badge — "gastos fijos" (recurring, no fixed date) */}
+                        {!isSubsCat && recurForCat > 0 && (() => {
+                          const catRecur = recurringExpenses.filter(r =>
+                            r.category_id === cat.id &&
+                            (userFilter === 'all' || r.user_id === userFilter)
+                          );
+                          return catRecur.length > 0 ? (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                              <Pin size={10} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+                              <span style={{ fontSize: 11, color: 'var(--amber)' }}>
+                                {catRecur.length} fijo{catRecur.length !== 1 ? 's' : ''} · automático
                               </span>
                             </div>
                           ) : null;
@@ -2590,6 +2908,15 @@ export default function Budget() {
                               </span>
                             </div>
                           )}
+                          {/* Auto portion from "gastos fijos" (all-users view) */}
+                          {!isSubsCat && recurForCat > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 3, marginTop: 3 }}>
+                              <Pin size={9} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--amber)' }}>
+                                +{fmt(recurForCat, { compact: true })} fijos
+                              </span>
+                            </div>
+                          )}
                           {/* Auto portion from debt installments (all-users view) */}
                           {!isSubsCat && debtForCat > 0 && (
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 3, marginTop: 3 }}>
@@ -2614,6 +2941,15 @@ export default function Budget() {
                               <RefreshCw size={9} style={{ color: 'var(--primary)', flexShrink: 0 }} />
                               <span className="mono" style={{ fontSize: 11, color: 'var(--primary)' }}>
                                 +{fmt(customSubForCat, { compact: true })}
+                              </span>
+                            </div>
+                          )}
+                          {/* Auto portion from "gastos fijos" (recurring, no fixed date) */}
+                          {recurForCat > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 3, marginTop: 3 }}>
+                              <Pin size={9} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--amber)' }}>
+                                +{fmt(recurForCat, { compact: true })}
                               </span>
                             </div>
                           )}
@@ -3125,6 +3461,67 @@ export default function Budget() {
         </>
       )}
 
+      {/* ── GASTOS FIJOS TAB ─────────────────────────────────────────────────── */}
+      {tab === 'fixed' && (
+        <>
+          {/* KPIs */}
+          <div className="grid grid-3" style={{ marginBottom: 20 }}>
+            <div className="card">
+              <div className="kpi-label">Gastos fijos activos</div>
+              <div className="kpi-value">{recurringExpenses.length}</div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Gasto mensual fijo</div>
+              <div className="kpi-value mono">{fmt(totalRecurringAllUsers, { compact: true })}</div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Gasto anual estimado</div>
+              <div className="kpi-value mono" style={{ color: 'var(--text-dim)' }}>
+                {fmt(totalRecurringAllUsers * 12, { compact: true })}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+            <button className="btn primary" onClick={() => setShowFixedForm(true)}>
+              <Plus size={16} /> Nuevo gasto fijo
+            </button>
+          </div>
+
+          {recurringExpenses.length === 0 ? (
+            <div className="card" style={{ padding: 60, textAlign: 'center', color: 'var(--text-mute)' }}>
+              <div style={{ fontSize: 36, marginBottom: 12 }}>📌</div>
+              <div style={{ fontWeight: 500, marginBottom: 8 }}>Sin gastos fijos registrados</div>
+              <div style={{ fontSize: 13 }}>Añade gastos que pagas todos los meses sin falta pero sin un día fijo<br/>(ej. pago a la empleada). Aparecerán pendientes desde el día 1.</div>
+            </div>
+          ) : (
+            <div className="grid grid-2">
+              {recurringExpenses.map(item => (
+                <RecurringExpenseCard
+                  key={item.id}
+                  item={item}
+                  users={users}
+                  categories={categories}
+                  onEdit={setEditingFixed}
+                  onCancel={handleCancelRecurringExpense}
+                />
+              ))}
+            </div>
+          )}
+
+          <div style={{ marginTop: 20, padding: '14px 18px', background: 'var(--bg-2)', borderRadius: 10, border: '1px solid var(--border)' }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-dim)', marginBottom: 6 }}>¿Cómo funcionan los gastos fijos?</div>
+            <div style={{ fontSize: 12, color: 'var(--text-mute)', lineHeight: 1.7 }}>
+              · El 1 de cada mes se crea automáticamente una transacción <strong>pendiente</strong> por el monto configurado —
+              ya cuenta como gasto del mes aunque todavía no la hayas pagado en la vida real.<br/>
+              · En Transacciones aparece marcada con ⏳ pendiente y un botón "Marcar pagado".<br/>
+              · Al marcarla como pagada se le pone la fecha de hoy y deja de estar pendiente — el monto no cambia.<br/>
+              · Al eliminar un gasto fijo se guarda la fecha — las transacciones ya creadas no se modifican.
+            </div>
+          </div>
+        </>
+      )}
+
       {/* ── Modals ───────────────────────────────────────────────────────────── */}
       <Modal open={!!paymentTarget} onClose={() => setPaymentTarget(null)} title="Registrar abono">
         {paymentTarget && (
@@ -3195,6 +3592,29 @@ export default function Budget() {
             categories={activeCategories}
             onSave={handleEditSubscription}
             onCancel={() => setEditingSub(null)}
+          />
+        )}
+      </Modal>
+
+      <Modal open={showFixedForm} onClose={() => setShowFixedForm(false)} title="Nuevo gasto fijo">
+        {showFixedForm && (
+          <RecurringExpenseForm
+            users={users}
+            categories={activeCategories}
+            onSave={handleCreateRecurringExpense}
+            onCancel={() => setShowFixedForm(false)}
+          />
+        )}
+      </Modal>
+
+      <Modal open={!!editingFixed} onClose={() => setEditingFixed(null)} title={`Editar — ${editingFixed?.name ?? ''}`}>
+        {editingFixed && (
+          <RecurringExpenseEditForm
+            item={editingFixed}
+            users={users}
+            categories={activeCategories}
+            onSave={handleEditRecurringExpense}
+            onCancel={() => setEditingFixed(null)}
           />
         )}
       </Modal>

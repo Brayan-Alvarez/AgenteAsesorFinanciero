@@ -9,7 +9,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Plus, Search, Trash2, X } from 'lucide-react';
+import { Check, CircleDollarSign, Copy, Plus, Search, Trash2, X } from 'lucide-react';
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { filterTxns } from '../data/seed.js';
@@ -35,8 +35,22 @@ function nextMonthDate(dateStr) {
 export default function Transactions({ openTxnForm }) {
   const {
     transactions, categories, userFilter, setUserFilter, getUser, isLoadingTxns,
-    addTransaction, deleteTransaction,
+    addTransaction, deleteTransaction, completeTransaction,
   } = useAppContext();
+
+  const [payingId, setPayingId] = useState(null); // transaction id currently being marked as paid
+
+  const markAsPaid = useCallback(async (e, txnId) => {
+    e.stopPropagation(); // don't trigger the row's onClick (open edit form)
+    setPayingId(txnId);
+    try {
+      await completeTransaction(txnId);
+    } catch (err) {
+      console.error('Failed to mark transaction as paid:', err);
+    } finally {
+      setPayingId(null);
+    }
+  }, [completeTransaction]);
 
   const now = new Date();
   const [year,      setYear]      = useState(now.getFullYear());
@@ -303,6 +317,36 @@ export default function Transactions({ openTxnForm }) {
                               }}>
                                 🔄 sub
                               </span>
+                            )}
+                            {t.recurringExpenseId && t.isPending && (
+                              <span title="Gasto fijo pendiente de pagar — ya cuenta en el gasto del mes" style={{
+                                fontSize: 10, background: 'var(--amber)22', color: 'var(--amber)',
+                                border: '1px solid var(--amber)44', borderRadius: 99,
+                                padding: '1px 6px', fontWeight: 600, flexShrink: 0,
+                              }}>
+                                ⏳ pendiente
+                              </span>
+                            )}
+                            {t.recurringExpenseId && !t.isPending && (
+                              <span title="Gasto fijo ya pagado" style={{
+                                fontSize: 10, background: 'var(--primary)22', color: 'var(--primary)',
+                                border: '1px solid var(--primary)44', borderRadius: 99,
+                                padding: '1px 6px', fontWeight: 600, flexShrink: 0,
+                              }}>
+                                📌 fijo
+                              </span>
+                            )}
+                            {t.isPending && (
+                              <button
+                                className="btn"
+                                style={{ fontSize: 11, padding: '2px 8px', flexShrink: 0 }}
+                                onClick={e => markAsPaid(e, t.id)}
+                                disabled={payingId === t.id}
+                                title="Marca esta transacción como pagada hoy"
+                              >
+                                <CircleDollarSign size={12} />
+                                {payingId === t.id ? 'Marcando…' : 'Marcar pagado'}
+                              </button>
                             )}
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--text-mute)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
