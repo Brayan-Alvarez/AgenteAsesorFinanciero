@@ -694,17 +694,27 @@ function DisbursementForm({ debt, users, onSave, onCancel }) {
   });
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
   const amount = Number(form.amount) || 0;
+  const [saving, setSaving] = useState(false);
+  const [error,  setError]  = useState(null);
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault();
     if (amount <= 0) return;
-    onSave(debt.id, {
-      ...form,
-      amount,
-      received_by: form.received_by || null,
-      description: form.description || null,
-      notes:       form.notes || null,
-    });
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(debt.id, {
+        ...form,
+        amount,
+        received_by: form.received_by || null,
+        description: form.description || null,
+        notes:       form.notes || null,
+      });
+    } catch (err) {
+      // Surface the backend's explanation instead of failing silently
+      setError(err.response?.data?.detail || err.message || 'No se pudo registrar el retanqueo.');
+      setSaving(false);
+    }
   };
 
   return (
@@ -760,9 +770,17 @@ function DisbursementForm({ debt, users, onSave, onCancel }) {
         </div>
       )}
 
+      {error && (
+        <div style={{ marginTop: 12, padding: '8px 12px', borderRadius: 8, fontSize: 12, color: 'var(--red)', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)' }}>
+          {typeof error === 'string' ? error : JSON.stringify(error)}
+        </div>
+      )}
+
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
         <button type="button" className="btn ghost" onClick={onCancel}>Cancelar</button>
-        <button type="submit" className="btn primary">Registrar retanqueo</button>
+        <button type="submit" className="btn primary" disabled={saving}>
+          {saving ? 'Guardando…' : 'Registrar retanqueo'}
+        </button>
       </div>
     </form>
   );
@@ -2540,7 +2558,8 @@ export default function Budget() {
   const handleDeleteDebt    = async (id)             => { if (!confirm('¿Eliminar esta deuda y todos sus abonos?')) return; try { await deleteDebt(id); await loadDebts(); } catch (err) { console.error(err); } };
   const handleAddPayment    = async (debtId, data)   => { try { await addDebtPayment(debtId, data); setPaymentTarget(null); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
   // Retanqueos don't create transactions, so only the debts list needs reloading
-  const handleAddDisbursement    = async (debtId, data) => { try { await addDebtDisbursement(debtId, data); setDisbursementTarget(null); await loadDebts(); } catch (err) { console.error(err); } };
+  // Errors propagate to DisbursementForm, which shows them in the modal
+  const handleAddDisbursement    = async (debtId, data) => { await addDebtDisbursement(debtId, data); setDisbursementTarget(null); await loadDebts(); };
   const handleDeleteDisbursement = async (id)           => { try { await deleteDebtDisbursement(id); await loadDebts(); } catch (err) { console.error(err); } };
   const handleDeletePayment = async (paymentId)      => { try { await deleteDebtPayment(paymentId); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
 
