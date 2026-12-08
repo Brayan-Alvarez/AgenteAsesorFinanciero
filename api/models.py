@@ -289,6 +289,8 @@ class DebtOut(BaseModel):
     total_capital_paid: int = 0  # historical + tracked capital payments
     total_interest_paid: int = 0 # historical + tracked interest payments
     total_paid: int = 0          # total money out of pocket (capital + interest)
+    total_disbursed: int = 0     # sum of "retanqueos" added after the debt was created
+    current_total: int = 0       # total_amount + total_disbursed
     user_id: Optional[str]
     color: str
     status: str
@@ -307,6 +309,7 @@ class DebtOut(BaseModel):
     subcategory_id: Optional[str] = None
     created_at: str
     debt_payments: list[dict] = []
+    debt_disbursements: list[dict] = []
     users: Optional[dict] = None
 
 class DebtCreate(BaseModel):
@@ -353,6 +356,15 @@ class DebtPaymentCreate(BaseModel):
     # Optional capital/interest split for manual extra payments
     capital_amount: Optional[int] = None
     interest_amount: Optional[int] = None
+
+
+class DebtDisbursementCreate(BaseModel):
+    """A "retanqueo": extra money borrowed on top of an existing debt."""
+    amount: int = Field(..., gt=0)
+    date: str
+    received_by: Optional[str] = None
+    description: Optional[str] = None
+    notes: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------

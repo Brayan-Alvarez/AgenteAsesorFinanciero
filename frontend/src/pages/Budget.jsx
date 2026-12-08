@@ -9,13 +9,14 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Edit2, Pin, Plus, RefreshCw, Trash2, TrendingUp, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Edit2, HandCoins, Pin, Plus, RefreshCw, Trash2, TrendingUp, X } from 'lucide-react';
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { filterTxns } from '../data/seed.js';
 import {
   getBudgetSupabase, upsertBudget,
   getDebts, createDebt, updateDebt, deleteDebt, addDebtPayment, deleteDebtPayment,
+  addDebtDisbursement, deleteDebtDisbursement,
   createCategory, deleteCategory, createSubcategory, deleteSubcategory,
   migrateCategory,
   createSubscription, updateSubscription, cancelSubscription, processSubscriptions,
@@ -414,9 +415,11 @@ function simulateExtraPayment(debt, extraAmount) {
 }
 
 // ── Debt card ─────────────────────────────────────────────────────────────────
-function DebtCard({ debt, users, onAddPayment, onEdit, onDelete, onDeletePayment }) {
+function DebtCard({ debt, users, onAddPayment, onAddDisbursement, onEdit, onDelete, onDeletePayment, onDeleteDisbursement }) {
   const [expanded, setExpanded] = useState(false);
-  const pct        = debt.total_amount > 0 ? (debt.total_capital_paid / debt.total_amount) * 100 : 0;
+  // current_total = original amount + retanqueos (falls back for older API responses)
+  const currentTotal = debt.current_total || debt.total_amount;
+  const pct        = currentTotal > 0 ? (debt.total_capital_paid / currentTotal) * 100 : 0;
   const isPaid     = debt.status === 'paid' || debt.pending_amount === 0;
   const owner      = users.find(u => u.id === debt.user_id);
   const nextPayment = nextInstallmentBreakdown(debt);
@@ -463,10 +466,18 @@ function DebtCard({ debt, users, onAddPayment, onEdit, onDelete, onDeletePayment
             </div>
           </div>
           <div>
-            <div style={{ fontSize: 11, color: 'var(--text-mute)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Crédito original</div>
-            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: 'var(--text-dim)' }}>
-              {fmt(debt.total_amount, { compact: true })}
+            <div style={{ fontSize: 11, color: 'var(--text-mute)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              {debt.total_disbursed > 0 ? 'Total prestado' : 'Crédito original'}
             </div>
+            <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: 'var(--text-dim)' }}>
+              {fmt(currentTotal, { compact: true })}
+            </div>
+            {/* Show how the total is composed once there's at least one retanqueo */}
+            {debt.total_disbursed > 0 && (
+              <div className="mono" style={{ fontSize: 11, color: 'var(--text-mute)' }}>
+                {fmt(debt.total_amount, { compact: true })} + {fmt(debt.total_disbursed, { compact: true })} retanqueos
+              </div>
+            )}
           </div>
           {debt.total_paid > 0 && (
             <div>
@@ -594,9 +605,14 @@ function DebtCard({ debt, users, onAddPayment, onEdit, onDelete, onDeletePayment
               <Plus size={14} /> Abonar
             </button>
           )}
+          {/* Retanqueo is allowed even on a paid debt — it reactivates it */}
+          <button className="btn" style={{ fontSize: 13 }} onClick={() => onAddDisbursement(debt)} title="Pedir más dinero sobre esta deuda">
+            <HandCoins size={14} /> Retanquear
+          </button>
           <button className="btn ghost" style={{ fontSize: 13 }} onClick={() => setExpanded(e => !e)}>
             {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             {(debt.debt_payments?.length ?? 0)} abonos
+            {(debt.debt_disbursements?.length ?? 0) > 0 && ` · ${debt.debt_disbursements.length} retanqueos`}
           </button>
           <button className="btn" style={{ fontSize: 13 }} onClick={() => onEdit(debt)}>
             <Edit2 size={14} />
@@ -609,6 +625,27 @@ function DebtCard({ debt, users, onAddPayment, onEdit, onDelete, onDeletePayment
 
       {expanded && (
         <div style={{ borderTop: '1px solid var(--border)', background: 'var(--bg-2)' }}>
+          {/* Retanqueos — listed first, in amber, since they increase the balance */}
+          {[...(debt.debt_disbursements ?? [])].sort((a, b) => b.date.localeCompare(a.date)).map(d => {
+            const receivedBy = users.find(u => u.id === d.received_by);
+            return (
+              <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 20px', borderBottom: '1px solid var(--border)' }}>
+                <div style={{ minWidth: 80 }}>
+                  <div className="mono" style={{ fontSize: 13, fontWeight: 600, color: 'var(--amber)' }}>
+                    −{fmt(d.amount, { compact: true })}
+                  </div>
+                  <div style={{ fontSize: 10, color: 'var(--text-mute)' }}>Retanqueo</div>
+                </div>
+                <span style={{ fontSize: 12, color: 'var(--text-mute)', flex: 1 }}>
+                  {d.description || 'Retanqueo'} · {new Date(d.date + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' })}
+                </span>
+                {receivedBy && <Avatar user={receivedBy} />}
+                <button className="btn" style={{ color: 'var(--text-mute)', padding: '2px 6px' }} onClick={() => onDeleteDisbursement(d.id)}>
+                  <X size={13} />
+                </button>
+              </div>
+            );
+          })}
           {(debt.debt_payments ?? []).length === 0 ? (
             <div style={{ padding: '16px 20px', fontSize: 13, color: 'var(--text-mute)' }}>Sin abonos registrados</div>
           ) : (
@@ -643,6 +680,91 @@ function DebtCard({ debt, users, onAddPayment, onEdit, onDelete, onDeletePayment
         </div>
       )}
     </div>
+  );
+}
+
+// ── Disbursement ("retanqueo") form ───────────────────────────────────────────
+// Records extra money borrowed on top of an existing debt. It does NOT create a
+// transaction: borrowed money isn't income, and whatever it's spent on gets
+// recorded as its own expense. It only raises the debt's pending balance.
+function DisbursementForm({ debt, users, onSave, onCancel }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [form, setForm] = useState({
+    amount: '', date: today, received_by: debt.user_id ?? users[0]?.id ?? '', description: '', notes: '',
+  });
+  const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
+  const amount = Number(form.amount) || 0;
+
+  const submit = (e) => {
+    e.preventDefault();
+    if (amount <= 0) return;
+    onSave(debt.id, {
+      ...form,
+      amount,
+      received_by: form.received_by || null,
+      description: form.description || null,
+      notes:       form.notes || null,
+    });
+  };
+
+  return (
+    <form onSubmit={submit}>
+      <div style={{ marginBottom: 12, padding: '10px 14px', background: 'var(--bg-2)', borderRadius: 8, fontSize: 13 }}>
+        Deuda: <strong>{debt.name}</strong> · Pendiente: <strong className="mono">{fmt(debt.pending_amount, { compact: true })}</strong>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <div className="field">
+          <label className="field-label">Monto adicional (COP)</label>
+          <input type="number" className="input mono" value={form.amount}
+            onChange={e => set('amount', e.target.value)} placeholder="0" min="1" required autoFocus />
+        </div>
+        <div className="field">
+          <label className="field-label">Fecha</label>
+          <input type="date" className="input" value={form.date} onChange={e => set('date', e.target.value)} required />
+        </div>
+      </div>
+
+      <div className="field">
+        <label className="field-label">Quién recibe el dinero</label>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {users.map(u => (
+            <button key={u.id} type="button" className="btn"
+              style={{ flex: 1, justifyContent: 'center', borderColor: form.received_by === u.id ? u.color : 'var(--border)', background: form.received_by === u.id ? 'var(--surface-2)' : 'var(--bg-2)' }}
+              onClick={() => set('received_by', u.id)}>
+              <Avatar user={u} /> {u.name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="field">
+        <label className="field-label">Descripción <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(opcional)</span></label>
+        <input className="input" value={form.description} onChange={e => set('description', e.target.value)} placeholder="Ej: Préstamo extra para el arriendo" />
+      </div>
+
+      {/* Live preview of the new balance */}
+      {amount > 0 && (
+        <div style={{
+          padding: '10px 14px', borderRadius: 8, marginBottom: 4, fontSize: 13,
+          background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.3)',
+        }}>
+          Nuevo saldo pendiente:{' '}
+          <strong className="mono">{fmt(debt.pending_amount + amount, { compact: true })}</strong>
+          <span style={{ color: 'var(--text-mute)' }}> (antes {fmt(debt.pending_amount, { compact: true })})</span>
+          {debt.status === 'paid' && (
+            <div style={{ fontSize: 12, color: 'var(--text-mute)', marginTop: 4 }}>
+              La deuda estaba pagada — volverá a quedar activa.
+            </div>
+          )}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 16 }}>
+        <button type="button" className="btn ghost" onClick={onCancel}>Cancelar</button>
+        <button type="submit" className="btn primary">Registrar retanqueo</button>
+      </div>
+    </form>
   );
 }
 
@@ -2088,6 +2210,7 @@ export default function Budget() {
 
   // Modals
   const [paymentTarget,  setPaymentTarget]  = useState(null);
+  const [disbursementTarget, setDisbursementTarget] = useState(null);
   const [showDebtForm,   setShowDebtForm]   = useState(false);
   const [editingDebt,    setEditingDebt]    = useState(null);
   const [showCatForm,    setShowCatForm]    = useState(false);
@@ -2416,6 +2539,9 @@ export default function Budget() {
   const handleEditDebt      = async (data)           => { try { await updateDebt(editingDebt.id, data); setEditingDebt(null); await loadDebts(); } catch (err) { console.error(err); alert(`Error al guardar: ${err?.response?.data?.detail ?? err?.message ?? err}`); } };
   const handleDeleteDebt    = async (id)             => { if (!confirm('¿Eliminar esta deuda y todos sus abonos?')) return; try { await deleteDebt(id); await loadDebts(); } catch (err) { console.error(err); } };
   const handleAddPayment    = async (debtId, data)   => { try { await addDebtPayment(debtId, data); setPaymentTarget(null); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
+  // Retanqueos don't create transactions, so only the debts list needs reloading
+  const handleAddDisbursement    = async (debtId, data) => { try { await addDebtDisbursement(debtId, data); setDisbursementTarget(null); await loadDebts(); } catch (err) { console.error(err); } };
+  const handleDeleteDisbursement = async (id)           => { try { await deleteDebtDisbursement(id); await loadDebts(); } catch (err) { console.error(err); } };
   const handleDeletePayment = async (paymentId)      => { try { await deleteDebtPayment(paymentId); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
 
   // ── Subscription actions ─────────────────────────────────────────────────────
@@ -2572,7 +2698,7 @@ export default function Budget() {
   }, [allBudgetRows, subscriptionsCat, subscriptionsByUser, recurringExpenses, allDebts, year, month]);
 
   const totalPending = debts.reduce((s, d) => s + d.pending_amount, 0);
-  const totalDebt    = debts.reduce((s, d) => s + d.total_amount, 0);
+  const totalDebt    = debts.reduce((s, d) => s + (d.current_total || d.total_amount), 0);
 
   const maxSortOrder = useMemo(() => Math.max(...categories.map(c => c.sort_order || 0), 0), [categories]);
 
@@ -3391,9 +3517,11 @@ export default function Budget() {
                   debt={debt}
                   users={users}
                   onAddPayment={setPaymentTarget}
+                  onAddDisbursement={setDisbursementTarget}
                   onEdit={setEditingDebt}
                   onDelete={handleDeleteDebt}
                   onDeletePayment={handleDeletePayment}
+                  onDeleteDisbursement={handleDeleteDisbursement}
                 />
               ))}
             </div>
@@ -3526,6 +3654,12 @@ export default function Budget() {
       <Modal open={!!paymentTarget} onClose={() => setPaymentTarget(null)} title="Registrar abono">
         {paymentTarget && (
           <PaymentForm debt={paymentTarget} users={users} onSave={handleAddPayment} onCancel={() => setPaymentTarget(null)} />
+        )}
+      </Modal>
+
+      <Modal open={!!disbursementTarget} onClose={() => setDisbursementTarget(null)} title="Retanqueo — pedir más dinero">
+        {disbursementTarget && (
+          <DisbursementForm debt={disbursementTarget} users={users} onSave={handleAddDisbursement} onCancel={() => setDisbursementTarget(null)} />
         )}
       </Modal>
 

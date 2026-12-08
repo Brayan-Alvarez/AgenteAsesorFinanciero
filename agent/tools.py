@@ -307,7 +307,8 @@ def get_debt_summary() -> list[dict]:
     - "Show me all our debts."
 
     Returns a list, one dict per debt:
-        name, total_amount, pending_amount, total_capital_paid,
+        name, total_amount (original), total_disbursed (retanqueos — extra money
+        borrowed later on the same debt), current_total, pending_amount, total_capital_paid,
         total_interest_paid, total_paid, annual_rate, installment_amount,
         payment_day, payment_day_2, status, owner.
     """
@@ -319,6 +320,8 @@ def get_debt_summary() -> list[dict]:
                 "name":                 d["name"],
                 "description":          d.get("description"),
                 "total_amount":         d["total_amount"],
+                "total_disbursed":      d.get("total_disbursed", 0),
+                "current_total":        d.get("current_total", d["total_amount"]),
                 "pending_amount":       d["pending_amount"],
                 "total_capital_paid":   d.get("total_capital_paid", 0),
                 "total_interest_paid":  d.get("total_interest_paid", 0),
@@ -781,7 +784,7 @@ def get_financial_overview() -> dict:
         # Debts
         debts           = q.get_debts()
         active_debts    = [d for d in debts if d["status"] == "active"]
-        total_debt_orig = sum(d["total_amount"]        for d in active_debts)
+        total_debt_orig = sum(d.get("current_total", d["total_amount"]) for d in active_debts)
         total_pending   = sum(d["pending_amount"]      for d in active_debts)
         total_int_paid  = sum(d.get("total_interest_paid", 0) for d in debts)
         monthly_debt_payments = sum(

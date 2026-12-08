@@ -9,7 +9,7 @@ Sections:
   - Categories + Subcategories
   - Budget + Budget History
   - Transactions
-  - Debts + Debt Payments
+  - Debts + Debt Payments + Debt Disbursements (retanqueos)
 """
 
 from __future__ import annotations
@@ -339,6 +339,8 @@ def migrate_category_transactions(
 def _compute_debt_stats(debt: dict) -> dict:
     """
     Enrich a debt dict with computed financial stats:
+      total_disbursed     — sum of all "retanqueos" (extra money borrowed later)
+      current_total       — original total_amount + total_disbursed
       pending_amount      — remaining capital balance
       total_capital_paid  — historical + tracked capital
       total_interest_paid — historical + tracked interest
@@ -346,6 +348,7 @@ def _compute_debt_stats(debt: dict) -> dict:
     Uses capital_amount from each payment if available; falls back to amount.
     """
     payments          = debt.get("debt_payments") or []
+    disbursements     = debt.get("debt_disbursements") or []
     hist_cap          = debt.get("historical_capital_paid")  or 0
     hist_int          = debt.get("historical_interest_paid") or 0
 
@@ -357,7 +360,14 @@ def _compute_debt_stats(debt: dict) -> dict:
     total_interest    = hist_int + tracked_interest
     total_paid        = hist_cap + hist_int + tracked_total
 
-    debt["pending_amount"]      = max(debt["total_amount"] - total_capital, 0)
+    # A "retanqueo" increases the principal: the original total_amount stays
+    # untouched (historical record) and each disbursement is added on top.
+    total_disbursed   = sum(d["amount"] for d in disbursements)
+    current_total     = debt["total_amount"] + total_disbursed
+
+    debt["total_disbursed"]     = total_disbursed
+    debt["current_total"]       = current_total
+    debt["pending_amount"]      = max(current_total - total_capital, 0)
     debt["total_capital_paid"]  = total_capital
     debt["total_interest_paid"] = total_interest
     debt["total_paid"]          = total_paid
@@ -383,7 +393,7 @@ def _get_or_create_debts_category() -> str:
 def get_debts(user_id: Optional[str] = None) -> list[dict]:
     """Returns debts with payments and computed financial stats."""
     q = _sb().table("debts").select(
-        "*, debt_payments(*), users(id, name, color, avatar)"
+        "*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)"
     ).order("created_at", desc=True)
 
     if user_id:
@@ -397,7 +407,7 @@ def get_debts(user_id: Optional[str] = None) -> list[dict]:
 
 def get_debt(debt_id: str) -> dict | None:
     res = _sb().table("debts") \
-        .select("*, debt_payments(*), users(id, name, color, avatar)") \
+        .select("*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)") \
         .eq("id", debt_id).single().execute()
     if not res.data:
         return None
@@ -550,6 +560,48 @@ def create_debt_payment(
     return payment
 
 
+# ── Debt disbursements ("retanqueos") ────────────────────────────────────────
+# A retanqueo is new money borrowed on top of an existing debt (e.g. asking mom
+# for more on the same loan). It increases the pending balance instead of
+# creating a separate debt, so payments, projections and history stay together.
+
+def create_debt_disbursement(
+    debt_id:     str,
+    amount:      int,
+    date:        str,
+    received_by: Optional[str] = None,
+    description: Optional[str] = None,
+    notes:       Optional[str] = None,
+) -> dict:
+    sb  = _sb()
+    res = sb.table("debt_disbursements").insert({
+        "debt_id":     debt_id,
+        "amount":      amount,
+        "date":        date,
+        "received_by": received_by,
+        "description": description,
+        "notes":       notes,
+    }).execute()
+
+    # The balance just went up, so a debt previously marked as paid is active again.
+    sb.table("debts").update({"status": "active"}).eq("id", debt_id).execute()
+    return res.data[0]
+
+
+def delete_debt_disbursement(disbursement_id: str) -> None:
+    sb = _sb()
+    row = sb.table("debt_disbursements").select("debt_id") \
+        .eq("id", disbursement_id).single().execute().data
+    if not row:
+        return
+    sb.table("debt_disbursements").delete().eq("id", disbursement_id).execute()
+
+    # Removing a retanqueo lowers the balance — it may now be fully paid.
+    debt = get_debt(row["debt_id"])
+    if debt and debt["pending_amount"] == 0:
+        sb.table("debts").update({"status": "paid"}).eq("id", row["debt_id"]).execute()
+
+
 # ── Debt installment auto-processing ─────────────────────────────────────────
 
 def _create_single_installment(
@@ -573,7 +625,7 @@ def _create_single_installment(
     # Re-fetch current balance so the second payment of the month uses the
     # updated balance after the first one was applied.
     fresh = sb.table("debts") \
-        .select("*, debt_payments(amount, capital_amount, date)") \
+        .select("*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)") \
         .eq("id", debt["id"]).single().execute()
     if not fresh.data:
         return False
@@ -660,7 +712,7 @@ def process_pending_debt_installments(year: int, month: int) -> int:
 
     # Active debts with auto_pay enabled
     debts = sb.table("debts").select(
-        "*, debt_payments(amount, capital_amount, date)"
+        "*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)"
     ).eq("auto_pay", True).eq("status", "active").execute().data
 
     for debt in debts:

@@ -8,12 +8,16 @@ DELETE /api/debts/{id}
 POST   /api/debts/process?year=&month=   → idempotent auto-installment generator
 POST   /api/debts/{id}/payments
 DELETE /api/debt-payments/{id}
+POST   /api/debts/{id}/disbursements      → "retanqueo": borrow more on an existing debt
+DELETE /api/debt-disbursements/{id}
 """
 
 import logging
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
-from api.models import DebtCreate, DebtOut, DebtPaymentCreate, DebtUpdate
+from api.models import (
+    DebtCreate, DebtDisbursementCreate, DebtOut, DebtPaymentCreate, DebtUpdate,
+)
 import db.queries as q
 
 logger = logging.getLogger(__name__)
@@ -118,3 +122,28 @@ async def delete_payment(payment_id: str):
     except Exception as exc:
         logger.exception("DELETE /api/debt-payments/%s failed.", payment_id)
         raise HTTPException(500, "Could not delete payment.") from exc
+
+
+@router.post("/debts/{debt_id}/disbursements", status_code=201)
+async def add_disbursement(debt_id: str, body: DebtDisbursementCreate):
+    try:
+        return q.create_debt_disbursement(
+            debt_id     = debt_id,
+            amount      = body.amount,
+            date        = body.date,
+            received_by = body.received_by,
+            description = body.description,
+            notes       = body.notes,
+        )
+    except Exception as exc:
+        logger.exception("POST /api/debts/%s/disbursements failed.", debt_id)
+        raise HTTPException(500, "Could not add disbursement.") from exc
+
+
+@router.delete("/debt-disbursements/{disbursement_id}", status_code=204)
+async def delete_disbursement(disbursement_id: str):
+    try:
+        q.delete_debt_disbursement(disbursement_id)
+    except Exception as exc:
+        logger.exception("DELETE /api/debt-disbursements/%s failed.", disbursement_id)
+        raise HTTPException(500, "Could not delete disbursement.") from exc

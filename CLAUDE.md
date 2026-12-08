@@ -291,6 +291,8 @@ GET/POST/PUT/DELETE /api/transactions/db    → Supabase transactions CRUD
 POST   /api/transactions/db/migrate-category → bulk reassign transactions to another category
 GET/POST/PUT/DELETE /api/debts              → debts CRUD
 POST   /api/debts/{id}/payments             → register payment
+POST   /api/debts/{id}/disbursements        → retanqueo (borrow more on an existing debt)
+DELETE /api/debt-disbursements/{id}         → remove retanqueo
 DELETE /api/debt-payments/{id}              → remove payment
 GET/POST/PUT/DELETE /api/subscriptions      → recurring subscriptions CRUD (DELETE = soft cancel)
 POST   /api/subscriptions/process           → idempotent: create pending subscription transactions
@@ -678,6 +680,43 @@ ALTER TABLE transactions ADD COLUMN IF NOT EXISTS is_pending boolean NOT NULL DE
       pagado"
 - [x] fix (hallazgo lateral, sin relación con lo anterior): `Budget.jsx` no importaba `updateDebt`
       — editar una deuda lanzaba un error en tiempo de ejecución
+
+### Phase 11 — Retanqueos de deudas ✅ COMPLETE
+*Un "retanqueo" es pedir más dinero sobre una deuda existente (ej. pedirle más prestado a la
+mamá). En vez de crear otra deuda, se suma al saldo de la misma: así abonos, proyección e
+historial quedan juntos.*
+
+**SQL migration requerida en Supabase (ejecutar una vez):**
+```sql
+CREATE TABLE debt_disbursements (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  debt_id     uuid NOT NULL REFERENCES debts(id) ON DELETE CASCADE,
+  amount      int  NOT NULL CHECK (amount > 0),
+  date        date NOT NULL,
+  description text,
+  received_by uuid REFERENCES users(id),
+  notes       text,
+  created_at  timestamptz DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_debt_disbursements_debt ON debt_disbursements(debt_id);
+```
+
+**Reglas:**
+- `debts.total_amount` queda como el monto original (registro histórico, no se modifica)
+- `current_total = total_amount + SUM(debt_disbursements.amount)` (computado)
+- `pending_amount = current_total − capital pagado`
+- Un retanqueo sobre una deuda pagada la reactiva (`status = 'active'`); borrar un retanqueo
+  puede volver a dejarla en `paid`
+- No crea transacción: el dinero prestado no es ingreso, y en lo que se gaste se registra aparte
+
+**Cambios implementados:**
+- [x] `db/queries.py` — `_compute_debt_stats` suma retanqueos; `create/delete_debt_disbursement`
+- [x] `api/models.py` — `DebtDisbursementCreate`; `total_disbursed`, `current_total` en `DebtOut`
+- [x] `api/routes/debts.py` — `POST /api/debts/{id}/disbursements`, `DELETE /api/debt-disbursements/{id}`
+- [x] `agent/tools.py` — `get_debt_summary` expone `total_disbursed` / `current_total`
+- [x] `frontend/src/api/client.js` — `addDebtDisbursement`, `deleteDebtDisbursement`
+- [x] `frontend/src/pages/Budget.jsx` — botón "Retanquear" en DebtCard, `DisbursementForm` con
+      vista previa del nuevo saldo, retanqueos en el historial expandible
 
 ---
 

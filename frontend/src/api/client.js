@@ -191,6 +191,16 @@ export async function deleteDebtPayment(paymentId) {
   await api.delete(`/api/debt-payments/${paymentId}`);
 }
 
+// "Retanqueo" — borrow more money on an existing debt (raises its balance)
+export async function addDebtDisbursement(debtId, data) {
+  const response = await api.post(`/api/debts/${debtId}/disbursements`, data);
+  return response.data;
+}
+
+export async function deleteDebtDisbursement(disbursementId) {
+  await api.delete(`/api/debt-disbursements/${disbursementId}`);
+}
+
 export async function processDebtInstallments(year, month) {
   const response = await api.post('/api/debts/process', null, { params: { year, month } });
   return response.data;

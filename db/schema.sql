@@ -110,6 +110,20 @@ CREATE TABLE debt_payments (
   created_at  timestamptz DEFAULT now()
 );
 
+-- ── Debt Disbursements ("retanqueos") ─────────────────────────
+-- Extra money borrowed on top of an existing debt. Increases the pending
+-- balance: pending = total_amount + SUM(disbursements) - capital paid.
+CREATE TABLE debt_disbursements (
+  id          uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+  debt_id     uuid        NOT NULL REFERENCES debts(id) ON DELETE CASCADE,
+  amount      int         NOT NULL CHECK (amount > 0),  -- COP
+  date        date        NOT NULL,
+  description text,
+  received_by uuid        REFERENCES users(id),
+  notes       text,
+  created_at  timestamptz DEFAULT now()
+);
+
 -- ============================================================
 -- Indexes for common query patterns
 -- ============================================================
@@ -118,6 +132,7 @@ CREATE INDEX idx_budget_category_month    ON budget(category_id, year, month);
 CREATE INDEX idx_transactions_user_date   ON transactions(user_id, date);
 CREATE INDEX idx_transactions_category    ON transactions(category_id);
 CREATE INDEX idx_debt_payments_debt       ON debt_payments(debt_id);
+CREATE INDEX idx_debt_disbursements_debt  ON debt_disbursements(debt_id);
 CREATE INDEX idx_subcategories_category   ON subcategories(category_id);
 
 -- ============================================================
