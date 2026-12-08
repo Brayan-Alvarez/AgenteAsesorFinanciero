@@ -718,6 +718,22 @@ CREATE INDEX IF NOT EXISTS idx_debt_disbursements_debt ON debt_disbursements(deb
 - [x] `frontend/src/pages/Budget.jsx` — botón "Retanquear" en DebtCard, `DisbursementForm` con
       vista previa del nuevo saldo, retanqueos en el historial expandible
 
+### Phase 12 — Cuotas de crédito: fecha real en el crédito, día 1 en el presupuesto ✅ COMPLETE
+*Phase 10 creaba el abono automático de la cuota el día 1, así que el crédito mostraba pagos
+que aún no habían ocurrido y bajaba el saldo antes de tiempo. Ahora se separan los dos lados:*
+- **Presupuesto (desde el día 1):** la transacción de la cuota se crea con `is_pending=true`
+  → cuenta como gasto fijo del mes en Dashboard/Budget, igual que antes
+- **Crédito (en la fecha real):** el `debt_payment` solo se registra cuando llega `payment_day`;
+  en ese momento la transacción se confirma (`is_pending=false`) con el split capital/interés real
+- La transacción pendiente se identifica como la que tiene `debt_id` + fecha de cuota y no está
+  referenciada por ningún `debt_payment` (los abonos manuales siempre lo están)
+- `_undo_future_auto_payments` — auto-reparación: abonos automáticos con fecha futura (creados por
+  la versión anterior) se borran y su transacción vuelve a pendiente
+- `_confirm_overdue_pending_installments` — si una cuota quedó pendiente en un mes anterior
+  (app no abierta), se confirma en el siguiente procesamiento
+- Transactions.jsx: cuotas pendientes muestran "⏳ programada" sin botón "Marcar pagado"
+  (cambiar su fecha a mano generaría un duplicado)
+
 ---
 
 ## How to Run Locally

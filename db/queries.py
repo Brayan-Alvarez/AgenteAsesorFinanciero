@@ -14,7 +14,9 @@ Sections:
 
 from __future__ import annotations
 
+import calendar
 import logging
+from datetime import date as _date_cls
 from typing import Optional
 
 from db.client import get_supabase
@@ -604,15 +606,61 @@ def delete_debt_disbursement(disbursement_id: str) -> None:
 
 # ── Debt installment auto-processing ─────────────────────────────────────────
 
-def _create_single_installment(
-    sb, debt: dict, pay_date, installment: int, annual_rate, months_es: list
+def _installment_split(balance: int, installment: int, annual_rate) -> tuple[int, int]:
+    """
+    Split one installment into (capital, interest) given the current balance.
+    annual_rate is an effective annual rate (EA %); None or 0 → all capital.
+    """
+    if annual_rate and annual_rate > 0 and installment > 0:
+        monthly_rate = (1 + annual_rate / 100) ** (1 / 12) - 1
+        interest_amt = round(balance * monthly_rate)
+        capital_amt  = max(min(installment - interest_amt, balance), 0)
+    else:
+        interest_amt = 0
+        capital_amt  = min(installment or balance, balance)
+    return capital_amt, interest_amt
+
+
+def _find_installment_transaction(sb, debt_id: str, pay_date) -> dict | None:
+    """
+    Find the auto-installment transaction for this debt on pay_date, if any.
+
+    Both auto installments and manual abonos create transactions with debt_id
+    set, so we tell them apart by linkage: a manual abono's transaction is
+    always referenced by a debt_payment, while an installment that hasn't
+    reached its date yet is a pending transaction with no debt_payment.
+    """
+    txs = sb.table("transactions").select("id, is_pending") \
+        .eq("debt_id", debt_id).eq("date", str(pay_date)).execute().data
+    if not txs:
+        return None
+    linked = sb.table("debt_payments").select("transaction_id") \
+        .eq("debt_id", debt_id).in_("transaction_id", [t["id"] for t in txs]).execute().data
+    linked_ids = {p["transaction_id"] for p in linked}
+    orphans = [t for t in txs if t["id"] not in linked_ids]
+    return orphans[0] if orphans else None
+
+
+def _process_single_installment(
+    sb, debt: dict, pay_date, installment: int, annual_rate, months_es: list, today
 ) -> bool:
     """
-    Creates ONE auto-payment (transaction + debt_payment) for the given date.
-    Idempotent: returns False without creating if an auto payment on that
-    exact date already exists.  Returns True when a new payment is created.
+    Handles ONE installment date of an auto-pay debt. Two separate things happen,
+    on purpose, at different moments:
+
+      1. Budget side (from day 1 of the month): an expense TRANSACTION exists for
+         the installment. Before pay_date it is created with is_pending=True, so
+         "cuánto me queda del presupuesto" already accounts for it.
+      2. Debt side (only once pay_date arrives): the DEBT_PAYMENT is recorded,
+         lowering the debt balance, and the transaction is confirmed
+         (is_pending=False) with the real capital/interest amount.
+
+    This way the debt view shows each payment on its real date, while the budget
+    treats it as a committed fixed cost all month long.
+
+    Idempotent. Returns True when something new was created or confirmed.
     """
-    # Idempotency: one auto payment per debt per calendar date
+    # Already paid on this date → nothing to do
     existing = sb.table("debt_payments") \
         .select("id") \
         .eq("debt_id", debt["id"]) \
@@ -634,24 +682,21 @@ def _create_single_installment(
     if balance <= 0:
         return False
 
-    # Capital / interest split (annual_rate=0 or None → all capital)
-    if annual_rate and annual_rate > 0 and installment > 0:
-        monthly_rate = (1 + annual_rate / 100) ** (1 / 12) - 1
-        interest_amt = round(balance * monthly_rate)
-        capital_amt  = max(min(installment - interest_amt, balance), 0)
-    else:
-        interest_amt = 0
-        capital_amt  = min(installment or balance, balance)
-
+    capital_amt, interest_amt = _installment_split(balance, installment, annual_rate)
     total_amt = capital_amt + interest_amt
     month     = pay_date.month
     year      = pay_date.year
+    is_future = pay_date > today
 
-    # Create transaction if debt has owner + subcategory
-    tx_id  = None
-    sub_id = debt.get("subcategory_id")
-    owner  = debt.get("user_id")
-    if sub_id and owner:
+    # ── 1. Budget side: make sure the installment transaction exists ─────────
+    # Only possible when the debt has an owner + subcategory (needed for the
+    # transaction's user and category).
+    tx      = _find_installment_transaction(sb, debt["id"], pay_date)
+    tx_id   = tx["id"] if tx else None
+    changed = False
+    sub_id  = debt.get("subcategory_id")
+    owner   = debt.get("user_id")
+    if tx_id is None and sub_id and owner:
         sub_res = sb.table("subcategories").select("category_id") \
             .eq("id", sub_id).single().execute()
         cat_id  = sub_res.data["category_id"] if sub_res.data else _get_or_create_debts_category()
@@ -664,10 +709,23 @@ def _create_single_installment(
             "amount":         total_amt,
             "type":           "expense",
             "debt_id":        debt["id"],
+            "is_pending":     is_future,
         }).execute()
-        tx_id = tx_res.data[0]["id"]
+        tx_id   = tx_res.data[0]["id"]
+        changed = True
 
-    pay_res = sb.table("debt_payments").insert({
+    if is_future:
+        # Debt side waits for the real payment date
+        return changed
+
+    # ── 2. Debt side: the date arrived → record the payment ───────────────────
+    if tx_id:
+        # Confirm the (possibly pending) transaction with the exact amount,
+        # which may differ slightly from the day-1 estimate on interest.
+        sb.table("transactions").update({"amount": total_amt, "is_pending": False}) \
+            .eq("id", tx_id).execute()
+
+    sb.table("debt_payments").insert({
         "debt_id":         debt["id"],
         "amount":          total_amt,
         "capital_amount":  capital_amt,
@@ -679,20 +737,64 @@ def _create_single_installment(
         "paid_by":         owner,
     }).execute()
 
-    if tx_id:
-        sb.table("debt_payments").update({"transaction_id": tx_id}) \
-            .eq("id", pay_res.data[0]["id"]).execute()
-
     return True
+
+
+def _undo_future_auto_payments(sb, today) -> None:
+    """
+    One-time self-healing for data created by an earlier version that recorded
+    auto installments as paid on day 1, before their real date. Each such
+    debt_payment is removed (restoring the debt balance) and its transaction is
+    turned back into a pending one, so it still counts in the month's budget.
+    The installment is then re-recorded on its real date by the normal flow.
+    """
+    future = sb.table("debt_payments").select("id, debt_id, transaction_id") \
+        .eq("payment_type", "auto").gt("date", str(today)).execute().data
+    for p in future:
+        sb.table("debt_payments").delete().eq("id", p["id"]).execute()
+        if p.get("transaction_id"):
+            sb.table("transactions").update({"is_pending": True}) \
+                .eq("id", p["transaction_id"]).execute()
+        sb.table("debts").update({"status": "active"}).eq("id", p["debt_id"]).execute()
+
+
+def _confirm_overdue_pending_installments(sb, today, months_es: list) -> int:
+    """
+    Catch-up: installment transactions left pending in a PREVIOUS month (e.g. the
+    installment was on the 28th but the app wasn't opened again until the next
+    month, which only processes the new month) get their debt_payment recorded now.
+    """
+    overdue = sb.table("transactions").select("debt_id, date") \
+        .eq("is_pending", True).not_.is_("debt_id", "null") \
+        .lte("date", str(today)).execute().data
+    confirmed = 0
+    for tx in overdue:
+        debt = get_debt(tx["debt_id"])
+        if not debt or not debt.get("auto_pay"):
+            continue
+        pay_date = _date_cls.fromisoformat(tx["date"])
+        # Pick the configured amount for that payment day (day 1 vs day 2)
+        installment = debt.get("installment_amount") or 0
+        if debt.get("payment_day_2") and pay_date.day == min(
+            debt["payment_day_2"], calendar.monthrange(pay_date.year, pay_date.month)[1]
+        ):
+            installment = debt.get("installment_amount_2") or installment
+        if _process_single_installment(
+            sb, debt, pay_date, installment, debt.get("annual_rate"), months_es, today
+        ):
+            confirmed += 1
+    return confirmed
 
 
 def process_pending_debt_installments(year: int, month: int) -> int:
     """
-    Idempotent: for each active debt with auto_pay=True, create auto
-    installment transactions for all configured payment days in the month.
+    Idempotent: for each active debt with auto_pay=True, process all configured
+    payment days in the month (see _process_single_installment):
+      - installments whose date hasn't arrived → pending transaction only
+        (counts in the budget from day 1, doesn't touch the debt balance)
+      - installments whose date arrived → debt_payment recorded + transaction confirmed
     Supports two payment days (payment_day + payment_day_2) for bi-weekly debts.
-    Each payment day is idempotent independently (keyed by exact date).
-    Returns the number of new payments created.
+    Returns the number of installments created or confirmed.
     """
     import calendar
     from datetime import date as _date
@@ -709,6 +811,9 @@ def process_pending_debt_installments(year: int, month: int) -> int:
         return 0  # Never process future months
 
     max_day = calendar.monthrange(year, month)[1]
+
+    _undo_future_auto_payments(sb, today)
+    created += _confirm_overdue_pending_installments(sb, today, months_es)
 
     # Active debts with auto_pay enabled
     debts = sb.table("debts").select(
@@ -746,15 +851,9 @@ def process_pending_debt_installments(year: int, month: int) -> int:
 
         for day, installment in day_installment_pairs:
             pay_date = _date(year, month, day)
-            # NOTE: we intentionally do NOT skip installments whose calendar day
-            # hasn't arrived yet within the current month. A recurring debt
-            # installment is a committed monthly obligation — the user wants it
-            # counted as spent from day 1 of the month (so "cuánto me queda del
-            # presupuesto" is accurate all month long), even though the exact
-            # payment date (pay_date) is still in the future. The transaction
-            # keeps pay_date as its `date` for record-keeping; only the "has this
-            # future month even started yet" guard above still applies.
-            if _create_single_installment(sb, debt, pay_date, installment, annual_rate, months_es):
+            if _process_single_installment(
+                sb, debt, pay_date, installment, annual_rate, months_es, today
+            ):
                 created += 1
 
     return created

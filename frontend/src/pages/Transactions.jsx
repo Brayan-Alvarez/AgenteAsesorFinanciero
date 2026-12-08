@@ -336,7 +336,18 @@ export default function Transactions({ openTxnForm }) {
                                 📌 fijo
                               </span>
                             )}
-                            {t.isPending && (
+                            {t.debtId && t.isPending && (
+                              <span title="Cuota de crédito programada — ya cuenta en el presupuesto del mes; se registra como abono en su fecha" style={{
+                                fontSize: 10, background: 'var(--amber)22', color: 'var(--amber)',
+                                border: '1px solid var(--amber)44', borderRadius: 99,
+                                padding: '1px 6px', fontWeight: 600, flexShrink: 0,
+                              }}>
+                                ⏳ programada
+                              </span>
+                            )}
+                            {/* Debt installments confirm themselves on their date (backend),
+                                so the manual "Marcar pagado" only applies to gastos fijos */}
+                            {t.isPending && !t.debtId && (
                               <button
                                 className="btn"
                                 style={{ fontSize: 11, padding: '2px 8px', flexShrink: 0 }}
