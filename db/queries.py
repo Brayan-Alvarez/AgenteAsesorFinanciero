@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import calendar
 import logging
+import re
 from datetime import date as _date_cls
 from typing import Optional
 
@@ -392,10 +393,36 @@ def _get_or_create_debts_category() -> str:
     return new.data[0]["id"]
 
 
+# Whether the debt_disbursements table (retanqueos, Phase 11) exists yet.
+# If its SQL migration hasn't been run, embedding it in a select makes the WHOLE
+# debts query fail — which made every debt disappear from the app. We probe once
+# and, while it's missing, select debts without it (no retanqueos, but no outage).
+# A missing table is re-checked every 60s so running the migration takes effect
+# without restarting the server.
+_disbursements_checked_at: float = 0.0
+_disbursements_available: bool  = False
+
+
+def _debts_select(cols: str) -> str:
+    """Return `cols`, minus the debt_disbursements embed if that table is missing."""
+    import time
+    global _disbursements_checked_at, _disbursements_available
+    if not _disbursements_available and time.time() - _disbursements_checked_at > 60:
+        _disbursements_checked_at = time.time()
+        try:
+            _sb().table("debt_disbursements").select("id").limit(1).execute()
+            _disbursements_available = True
+        except Exception as exc:  # PostgREST raises APIError for a missing table
+            logger.warning("debt_disbursements unavailable (migration pending?): %s", exc)
+    if _disbursements_available:
+        return cols
+    return re.sub(r",\s*debt_disbursements\([^)]*\)", "", cols)
+
+
 def get_debts(user_id: Optional[str] = None) -> list[dict]:
     """Returns debts with payments and computed financial stats."""
     q = _sb().table("debts").select(
-        "*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)"
+        _debts_select("*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)")
     ).order("created_at", desc=True)
 
     if user_id:
@@ -409,7 +436,7 @@ def get_debts(user_id: Optional[str] = None) -> list[dict]:
 
 def get_debt(debt_id: str) -> dict | None:
     res = _sb().table("debts") \
-        .select("*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)") \
+        .select(_debts_select("*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)")) \
         .eq("id", debt_id).single().execute()
     if not res.data:
         return None
@@ -673,7 +700,7 @@ def _process_single_installment(
     # Re-fetch current balance so the second payment of the month uses the
     # updated balance after the first one was applied.
     fresh = sb.table("debts") \
-        .select("*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)") \
+        .select(_debts_select("*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)")) \
         .eq("id", debt["id"]).single().execute()
     if not fresh.data:
         return False
@@ -817,7 +844,7 @@ def process_pending_debt_installments(year: int, month: int) -> int:
 
     # Active debts with auto_pay enabled
     debts = sb.table("debts").select(
-        "*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)"
+        _debts_select("*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)")
     ).eq("auto_pay", True).eq("status", "active").execute().data
 
     for debt in debts:
