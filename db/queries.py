@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import calendar
 import logging
-import re
 from datetime import date as _date_cls
 from typing import Optional
 
@@ -393,42 +392,47 @@ def _get_or_create_debts_category() -> str:
     return new.data[0]["id"]
 
 
-# Whether the debt_disbursements table (retanqueos, Phase 11) exists yet.
-# If its SQL migration hasn't been run, embedding it in a select makes the WHOLE
-# debts query fail — which made every debt disappear from the app. We probe once
-# and, while it's missing, select debts without it (no retanqueos, but no outage).
-# A missing table is re-checked every 60s so running the migration takes effect
-# without restarting the server.
-_disbursements_checked_at: float = 0.0
-_disbursements_available: bool  = False
+def _attach_disbursements(debts: list[dict]) -> list[dict]:
+    """
+    Load each debt's retanqueos (debt_disbursements) with a SEPARATE query and
+    attach them as debt["debt_disbursements"].
 
-
-def _debts_select(cols: str) -> str:
-    """Return `cols`, minus the debt_disbursements embed if that table is missing."""
-    import time
-    global _disbursements_checked_at, _disbursements_available
-    if not _disbursements_available and time.time() - _disbursements_checked_at > 60:
-        _disbursements_checked_at = time.time()
-        try:
-            _sb().table("debt_disbursements").select("id").limit(1).execute()
-            _disbursements_available = True
-        except Exception as exc:  # PostgREST raises APIError for a missing table
-            logger.warning("debt_disbursements unavailable (migration pending?): %s", exc)
-    if _disbursements_available:
-        return cols
-    return re.sub(r",\s*debt_disbursements\([^)]*\)", "", cols)
+    WHY NOT EMBED THEM in the debts select (`debts.select("*, debt_disbursements(*)")`)?
+    PostgREST embedding requires the debt_id foreign key to exist AND to be in
+    PostgREST's schema cache, plus table grants for the API role. If any of those
+    is off (cache not reloaded after the migration, FK missing, missing GRANT),
+    the WHOLE debts query fails — which made every debt vanish from the app.
+    A plain filtered query needs none of that, and if it still fails we log it
+    and carry on with no retanqueos instead of taking the debts page down.
+    """
+    for debt in debts:
+        debt["debt_disbursements"] = []
+    if not debts:
+        return debts
+    try:
+        rows = _sb().table("debt_disbursements").select("*") \
+            .in_("debt_id", [d["id"] for d in debts]).execute().data
+    except Exception as exc:  # postgrest APIError, network errors, etc.
+        logger.warning("Could not load debt_disbursements — showing debts without them: %s", exc)
+        return debts
+    by_debt: dict[str, list] = {}
+    for row in rows:
+        by_debt.setdefault(row["debt_id"], []).append(row)
+    for debt in debts:
+        debt["debt_disbursements"] = by_debt.get(debt["id"], [])
+    return debts
 
 
 def get_debts(user_id: Optional[str] = None) -> list[dict]:
     """Returns debts with payments and computed financial stats."""
     q = _sb().table("debts").select(
-        _debts_select("*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)")
+        "*, debt_payments(*), users(id, name, color, avatar)"
     ).order("created_at", desc=True)
 
     if user_id:
         q = q.or_(f"user_id.eq.{user_id},user_id.is.null")
 
-    debts = q.execute().data
+    debts = _attach_disbursements(q.execute().data)
     for debt in debts:
         _compute_debt_stats(debt)
     return debts
@@ -436,10 +440,11 @@ def get_debts(user_id: Optional[str] = None) -> list[dict]:
 
 def get_debt(debt_id: str) -> dict | None:
     res = _sb().table("debts") \
-        .select(_debts_select("*, debt_payments(*), debt_disbursements(*), users(id, name, color, avatar)")) \
+        .select("*, debt_payments(*), users(id, name, color, avatar)") \
         .eq("id", debt_id).single().execute()
     if not res.data:
         return None
+    _attach_disbursements([res.data])
     return _compute_debt_stats(res.data)
 
 
@@ -700,10 +705,11 @@ def _process_single_installment(
     # Re-fetch current balance so the second payment of the month uses the
     # updated balance after the first one was applied.
     fresh = sb.table("debts") \
-        .select(_debts_select("*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)")) \
+        .select("*, debt_payments(amount, capital_amount, date)") \
         .eq("id", debt["id"]).single().execute()
     if not fresh.data:
         return False
+    _attach_disbursements([fresh.data])
     _compute_debt_stats(fresh.data)
     balance = fresh.data["pending_amount"]
     if balance <= 0:
@@ -844,8 +850,9 @@ def process_pending_debt_installments(year: int, month: int) -> int:
 
     # Active debts with auto_pay enabled
     debts = sb.table("debts").select(
-        _debts_select("*, debt_payments(amount, capital_amount, date), debt_disbursements(amount)")
+        "*, debt_payments(amount, capital_amount, date)"
     ).eq("auto_pay", True).eq("status", "active").execute().data
+    _attach_disbursements(debts)
 
     for debt in debts:
         _compute_debt_stats(debt)
