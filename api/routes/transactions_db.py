@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from api.models import TransactionCreate, TransactionUpdate, CategoryMigrationRequest
 import db.queries as q
+from data.statements import importer
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -50,7 +51,10 @@ async def update_transaction(transaction_id: str, body: TransactionUpdate):
         fields = body.model_dump(exclude_none=True)
         if not fields:
             raise HTTPException(400, "No fields to update.")
-        return q.update_transaction(transaction_id, **fields)
+        updated = q.update_transaction(transaction_id, **fields)
+        # Editing an imported transaction from the generic form counts as
+        # reviewing it: clears "por categorizar" and learns the merchant rule.
+        return importer.after_manual_edit(updated, set(fields))
     except HTTPException:
         raise
     except Exception as exc:

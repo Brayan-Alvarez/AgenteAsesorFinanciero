@@ -9,7 +9,7 @@ Every endpoint in api/routes/ uses these models so that:
 Monetary amounts are always COP integers — never floats.
 """
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -395,6 +395,9 @@ class SubscriptionUpdate(BaseModel):
     icon: Optional[str] = None
     color: Optional[str] = None
     notes: Optional[str] = None
+    # How the charge appears in bank statements (e.g. "ANTHROPIC CLAUDE SUB").
+    # Set by the statement importer; editable to fix a wrong link.
+    statement_match: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -487,3 +490,50 @@ class PrimaUpdate(BaseModel):
     amount: Optional[int] = Field(None, ge=0)
     salary_pct: Optional[int] = Field(None, ge=1, le=200)
     description: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Statement imports  (POST /api/imports/parse → review → POST /api/imports)
+# ---------------------------------------------------------------------------
+
+class ImportCommitRow(BaseModel):
+    """One statement row with the user's decision from the review screen."""
+    date: str
+    description: str                    # raw text from the statement
+    merchant_key: Optional[str] = None  # normalized merchant (used for learned rules)
+    amount: int = Field(..., gt=0)
+    external_ref: Optional[str] = None  # bank transaction number (prevents re-imports)
+    notes: Optional[str] = None
+    is_credit: bool = False
+    # import → new transaction · skip → ignore · merge → update the subscription's
+    # existing auto-transaction with the real amount/date from the statement
+    action: Literal["import", "skip", "merge"]
+    display_name: Optional[str] = None
+    category_id: Optional[str] = None   # None → "Gastos varios"
+    subcategory_id: Optional[str] = None
+    suggestion_source: Optional[str] = None
+    subscription_id: Optional[str] = None
+    merge_transaction_id: Optional[str] = None
+    link_subscription: bool = False     # save merchant_key as the subscription's statement_match
+
+class ImportCommit(BaseModel):
+    user_id: str
+    bank: str
+    card_last4: Optional[str] = None
+    period_start: Optional[str] = None
+    period_end: Optional[str] = None
+    file_name: Optional[str] = None
+    date_from: str
+    date_to: str
+    rows_in_file: int = Field(..., ge=0)
+    rows: list[ImportCommitRow]
+
+class ReviewItem(BaseModel):
+    """Confirm an imported transaction; omitted fields keep their current value."""
+    id: str
+    description: Optional[str] = None
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
+
+class ReviewRequest(BaseModel):
+    items: list[ReviewItem] = Field(..., min_length=1)

@@ -10,6 +10,7 @@ Sections:
   - Budget + Budget History
   - Transactions
   - Debts + Debt Payments + Debt Disbursements (retanqueos)
+  - Statement imports + Merchant rules (bank statement importer)
 """
 
 from __future__ import annotations
@@ -1066,9 +1067,10 @@ def process_pending_subscriptions(year: int, month: int) -> int:
 # to mark it paid. Marking it paid just updates that same row's `date` to today
 # and clears `is_pending`; nothing new is inserted.
 
-def _get_or_create_recurring_expenses_category() -> str:
+def get_or_create_misc_category() -> str:
     """Returns the UUID of a 'Gastos varios' category to fall back on when a
-    recurring expense template has no category assigned. Reuses the same
+    recurring expense template (or an imported statement row) has no category
+    assigned. Reuses the same
     "Gastos varios" category from the default seed if present; creates it
     otherwise so the template always has something to attach to."""
     sb  = _sb()
@@ -1106,7 +1108,7 @@ def create_recurring_expense(
     start_date: Optional[str] = None, notes: Optional[str] = None,
 ) -> dict:
     from datetime import date as _date
-    resolved_category_id = category_id or _get_or_create_recurring_expenses_category()
+    resolved_category_id = category_id or get_or_create_misc_category()
     res = _sb().table("recurring_expenses").insert({
         "name":           name,
         "amount":         amount,
@@ -1498,3 +1500,128 @@ def process_pending_primas(year: int, month: int) -> int:
         created += 1
 
     return created
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# STATEMENT IMPORTS — bank statements turned into transactions
+# ══════════════════════════════════════════════════════════════════════════════
+# Orchestration (parsing, AI, duplicate detection) lives in
+# data/statements/importer.py — these functions only read/write rows.
+
+# Columns the importer needs to compare statement rows with existing transactions
+_IMPORT_COMPARE_FIELDS = (
+    "id, date, amount, description, type, category_id, subcategory_id, "
+    "subscription_id, recurring_expense_id, debt_id, import_id, external_ref"
+)
+
+
+def get_transactions_between(user_id: str, date_from: str, date_to: str) -> list[dict]:
+    """All of a user's transactions in [date_from, date_to], lightweight columns only."""
+    return (_sb().table("transactions")
+              .select(_IMPORT_COMPARE_FIELDS)
+              .eq("user_id", user_id)
+              .gte("date", date_from)
+              .lte("date", date_to)
+              .execute().data)
+
+
+def insert_transactions(rows: list[dict]) -> list[dict]:
+    """Bulk insert in a single request (much faster than one call per row)."""
+    if not rows:
+        return []
+    return _sb().table("transactions").insert(rows).execute().data
+
+
+def mark_transactions_reviewed(transaction_ids: list[str]) -> list[dict]:
+    """Clear `needs_review` for many transactions at once (bulk "confirmar")."""
+    if not transaction_ids:
+        return []
+    return (_sb().table("transactions")
+              .update({"needs_review": False})
+              .in_("id", transaction_ids)
+              .execute().data)
+
+
+def create_statement_import(fields: dict) -> dict:
+    return _sb().table("statement_imports").insert(fields).execute().data[0]
+
+
+def update_statement_import(import_id: str, **fields) -> dict:
+    return _sb().table("statement_imports").update(fields).eq("id", import_id).execute().data[0]
+
+
+def get_statement_imports(user_id: Optional[str] = None) -> list[dict]:
+    """Imports newest first, each with computed stats: txn_count, pending_count, total_amount."""
+    sb = _sb()
+    q = (sb.table("statement_imports")
+           .select("*, users(id, name, color, avatar)")
+           .order("created_at", desc=True))
+    if user_id:
+        q = q.eq("user_id", user_id)
+    imports = q.execute().data
+    if not imports:
+        return []
+
+    txns = (sb.table("transactions")
+              .select("import_id, amount, type, needs_review")
+              .in_("import_id", [i["id"] for i in imports])
+              .execute().data)
+    for imp in imports:
+        own = [t for t in txns if t["import_id"] == imp["id"]]
+        imp["txn_count"]     = len(own)
+        imp["pending_count"] = sum(1 for t in own if t["needs_review"])
+        imp["total_amount"]  = sum(t["amount"] for t in own if t["type"] == "expense")
+    return imports
+
+
+def get_statement_import(import_id: str) -> dict | None:
+    """One import with its transactions (category/subcategory joined for display)."""
+    sb = _sb()
+    rows = (sb.table("statement_imports")
+              .select("*, users(id, name, color, avatar)")
+              .eq("id", import_id).limit(1).execute().data)
+    if not rows:
+        return None
+    imp = rows[0]
+    imp["transactions"] = (sb.table("transactions")
+                             .select("*, categories(id, name, icon, color), subcategories(id, name)")
+                             .eq("import_id", import_id)
+                             .order("date", desc=True)
+                             .execute().data)
+    return imp
+
+
+def delete_statement_import(import_id: str) -> None:
+    # transactions.import_id has ON DELETE CASCADE → its transactions go too
+    _sb().table("statement_imports").delete().eq("id", import_id).execute()
+
+
+# ── Merchant rules (learned "comercio → nombre + categoría") ──────────────────
+
+def get_merchant_rules() -> list[dict]:
+    return _sb().table("merchant_rules").select("*").execute().data
+
+
+def save_user_rules(rules: list[dict]) -> None:
+    """Upsert the user's decisions. A user rule always replaces an AI rule for the same pattern.
+
+    rules: [{pattern, display_name, category_id, subcategory_id}]
+    """
+    if not rules:
+        return
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc).isoformat()
+    # One row per pattern: if the same merchant was reviewed twice, the last decision wins
+    unique = {r["pattern"]: {**r, "source": "user", "updated_at": now} for r in rules}
+    _sb().table("merchant_rules").upsert(list(unique.values()), on_conflict="pattern").execute()
+
+
+def save_ai_rules(rules: list[dict]) -> None:
+    """Store AI suggestions for next time, but NEVER overwrite an existing rule
+    (it may be the user's own decision) — hence ignore_duplicates."""
+    if not rules:
+        return
+    unique = {r["pattern"]: {**r, "source": "ai"} for r in rules}
+    _sb().table("merchant_rules").upsert(
+        list(unique.values()), on_conflict="pattern", ignore_duplicates=True
+    ).execute()
