@@ -38,6 +38,11 @@ class ChatRequest(BaseModel):
         description="Previous turns of the conversation (up to 20). "
                     "Older messages are trimmed automatically.",
     )
+    view_user_id: Optional[str] = Field(
+        None,
+        description="Answer only about this person's data. None = everyone the "
+                    "user can see (the 'Grupo' view).",
+    )
 
 
 class ChatResponse(BaseModel):

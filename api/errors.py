@@ -46,7 +46,9 @@ def register_error_handlers(app: FastAPI) -> None:
         if isinstance(exc.__cause__, ScopeError):
             return _scope_response(exc.__cause__)
         detail = exc.detail
-        if exc.status_code >= 500 and isinstance(detail, str):
+        # 500 = "something broke": routes' own texts there are technical/English.
+        # Other 5xx (e.g. 503 "el asesor no está disponible") are written for people.
+        if exc.status_code == 500 and isinstance(detail, str):
             detail = GENERIC_ERROR
         elif isinstance(detail, str):
             detail = _TRANSLATIONS.get(detail, detail)

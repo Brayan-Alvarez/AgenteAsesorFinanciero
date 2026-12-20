@@ -138,8 +138,9 @@ export async function removeMember(memberId) {
 
 // ── Chat ─────────────────────────────────────────────────────────────────────
 
-export async function sendMessage(message, history = []) {
-  const response = await api.post("/api/chat", { message, history });
+// viewUserId: answer only about this person; null = everyone whose data you can see
+export async function sendMessage(message, history = [], viewUserId = null) {
+  const response = await api.post("/api/chat", { message, history, view_user_id: viewUserId });
   return response.data;
 }
 

@@ -580,10 +580,10 @@ def get_subscriptions_summary() -> dict:
 
     Returns:
         {
-          "subscriptions": [{"name": "Netflix", "amount": 49900, "owner": "Pareja",
+          "subscriptions": [{"name": "Netflix", "amount": 49900, "owner": "Todo el grupo",
                               "billing_day": 15, "category": "Suscripciones"}, ...],
           "total_monthly": 250000,
-          "by_person": {"Belmont": 120000, "Sofi": 80000, "Pareja": 50000},
+          "by_person": {"Belmont": 120000, "Sofi": 80000, "Todo el grupo": 50000},
         }
     """
     try:
@@ -596,7 +596,7 @@ def get_subscriptions_summary() -> dict:
         by_person: dict[str, int] = {}
 
         for s in subs:
-            owner    = users.get(s.get("user_id", ""), "Pareja")
+            owner    = users.get(s.get("user_id", ""), "Todo el grupo")
             cat_name = cats.get(s.get("category_id", ""), {}).get("name", "Suscripciones")
             items.append({
                 "name":        s["name"],

@@ -57,12 +57,15 @@ class AgentState(TypedDict):
                             Loaded once at graph initialisation.
         current_month:      Current month in Spanish, e.g. "Marzo".
         current_year:       Current year as an integer, e.g. 2026.
+        audience:           Who is asking and whose data is in view (filled
+                            into the system prompt).
     """
 
     messages: Annotated[list, add_messages]
     financial_context: dict
     current_month: str
     current_year: int
+    audience: str
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +85,7 @@ def agent_node(state: AgentState) -> dict:
     system_content = FINANCIAL_ADVISOR_SYSTEM_PROMPT.format(
         current_month=state["current_month"],
         current_year=state["current_year"],
+        audience=state.get("audience") or "The person using the app.",
     )
     messages_with_system = [SystemMessage(content=system_content)] + state["messages"]
 
@@ -156,7 +160,7 @@ _graph = build_graph()
 # Public API
 # ---------------------------------------------------------------------------
 
-def run_agent(user_message: str, history: list[dict] | None = None) -> str:
+def run_agent(user_message: str, history: list[dict] | None = None, audience: str = "") -> str:
     """
     Run a single conversation turn through the financial advisor agent.
 
@@ -167,6 +171,9 @@ def run_agent(user_message: str, history: list[dict] | None = None) -> str:
                       objects and prepended to the initial state so the LLM
                       has full conversation context. Capped at the last 20
                       messages to keep token usage predictable.
+        audience:     Who is asking and whose finances are in view. The data
+                      itself is already limited by the request Scope (db/scope.py):
+                      the tools can't read anything outside it.
 
     Returns:
         The agent's final text response as a string.
@@ -193,6 +200,7 @@ def run_agent(user_message: str, history: list[dict] | None = None) -> str:
         "financial_context": {},
         "current_month":     current_month,
         "current_year":      current_year,
+        "audience":          audience,
     }
 
     logger.info(

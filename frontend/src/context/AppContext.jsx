@@ -78,6 +78,8 @@ export function AppProvider({ children }) {
 
   // ── Chat history ──────────────────────────────────────────────────────────
   const [chatHistory, setChatHistory] = useState(INITIAL_CHAT);
+  // NOTE: AppProvider is remounted per signed-in user (App.jsx), so a new
+  // person never sees the previous person's conversation.
 
   // ── Load everything on mount ──────────────────────────────────────────────
   useEffect(() => {

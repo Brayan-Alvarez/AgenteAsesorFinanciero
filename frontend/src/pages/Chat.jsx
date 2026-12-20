@@ -1,13 +1,17 @@
 /**
  * Chat.jsx — Interfaz conversacional con el agente LangGraph.
- * Restyled to match the dark design system.
+ *
+ * The agent answers about the view chosen with the selector (Grupo or one
+ * person). The backend enforces it: the agent can't read anyone else's data.
  */
 
 import { useEffect, useRef, useState } from 'react';
 import { BotMessageSquare, Send } from 'lucide-react';
 
-import { sendMessage } from '../api/client.js';
+import { errorMessage, sendMessage } from '../api/client.js';
 import { useAppContext } from '../context/AppContext.jsx';
+import { useAuth } from '../context/authContext.js';
+import UserToggle from '../components/UserToggle.jsx';
 
 // ---------------------------------------------------------------------------
 // Message bubble
@@ -77,8 +81,16 @@ function TypingIndicator() {
 // Chat page
 // ---------------------------------------------------------------------------
 
+const SUGGESTIONS = [
+  '¿Cómo voy este mes?',
+  '¿En qué estoy gastando más?',
+  '¿Puedo comprar algo de $500.000?',
+  '¿Cuándo termino de pagar mis deudas?',
+];
+
 export default function Chat() {
-  const { chatHistory, setChatHistory } = useAppContext();
+  const { chatHistory, setChatHistory, users, userFilter, setUserFilter } = useAppContext();
+  const { me } = useAuth();
   const [input,   setInput]   = useState('');
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef(null);
@@ -89,8 +101,8 @@ export default function Chat() {
 
   const addMsg = (role, text) => setChatHistory(prev => [...prev, { role, text }]);
 
-  const handleSend = async () => {
-    const text = input.trim();
+  const handleSend = async (preset) => {
+    const text = (typeof preset === 'string' ? preset : input).trim();
     if (!text || loading) return;
     setInput('');
     addMsg('user', text);
@@ -100,10 +112,10 @@ export default function Chat() {
     // The backend receives history = previous turns + message = current turn.
     const historyForApi = chatHistory.map(m => ({ role: m.role, content: m.text }));
     try {
-      const data = await sendMessage(text, historyForApi);
+      const data = await sendMessage(text, historyForApi, userFilter === 'all' ? null : userFilter);
       addMsg('agent', data.reply);
     } catch (err) {
-      addMsg('agent', `⚠ ${err.message}`);
+      addMsg('agent', `⚠ ${errorMessage(err, 'No pude responder en este momento. Inténtalo de nuevo en unos minutos.')}`);
     } finally {
       setLoading(false);
     }
@@ -121,8 +133,13 @@ export default function Chat() {
           <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <BotMessageSquare size={26} /> Asesor IA
           </h1>
-          <div className="page-sub">Pregúntame sobre tu presupuesto, gastos o finanzas</div>
+          <div className="page-sub">
+            {users.length > 1
+              ? `Respondo sobre los datos de ${userFilter === 'all' ? 'todo el grupo' : (userFilter === me.user.id ? 'ti' : users.find(u => u.id === userFilter)?.name)}`
+              : 'Pregúntame sobre tu presupuesto, tus gastos o tus deudas'}
+          </div>
         </div>
+        <UserToggle value={userFilter} onChange={setUserFilter} />
       </div>
 
       {/* Message list */}
@@ -134,6 +151,14 @@ export default function Chat() {
         {chatHistory.map((msg, i) => (
           <MessageBubble key={i} role={msg.role} text={msg.text} />
         ))}
+        {/* First visit: example questions, one tap to ask */}
+        {chatHistory.length === 1 && !loading && (
+          <div className="chat-suggestions">
+            {SUGGESTIONS.map(q => (
+              <button key={q} className="chat-chip" onClick={() => handleSend(q)}>{q}</button>
+            ))}
+          </div>
+        )}
         {loading && <TypingIndicator />}
         <div ref={bottomRef} />
       </div>

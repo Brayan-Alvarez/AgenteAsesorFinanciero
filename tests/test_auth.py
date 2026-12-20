@@ -147,3 +147,41 @@ def test_unexpected_errors_show_a_friendly_message(client, monkeypatch) -> None:
 def test_member_cannot_use_admin_endpoints(client) -> None:
     r = client.post("/api/household/invite-code", headers=_auth("u-sofi"))
     assert r.status_code == 403
+
+
+# ── Chat: the agent only sees the chosen view ────────────────────────────────
+
+@pytest.fixture
+def chat_spy(client, monkeypatch):
+    seen = {}
+
+    def fake_run_agent(message, history, audience):
+        seen["visible"] = current_scope().visible_user_ids
+        seen["audience"] = audience
+        return "ok"
+
+    monkeypatch.setattr("api.routes.chat.run_agent", fake_run_agent)
+    monkeypatch.setattr(q, "get_users", lambda: [
+        {"id": "u-belmont", "name": "Belmont"}, {"id": "u-sofi", "name": "Sofi"},
+    ])
+    return seen
+
+
+def test_chat_group_view_uses_everyone_visible(client, chat_spy) -> None:
+    r = client.post("/api/chat", json={"message": "hola"}, headers=_auth("u-belmont"))
+    assert r.status_code == 200
+    assert chat_spy["visible"] == ("u-belmont", "u-sofi")
+    assert "Belmont, Sofi" in chat_spy["audience"]
+
+
+def test_chat_individual_view_narrows_the_data(client, chat_spy) -> None:
+    client.post("/api/chat", json={"message": "hola", "view_user_id": "u-belmont"}, headers=_auth("u-belmont"))
+    assert chat_spy["visible"] == ("u-belmont",)
+    assert "their own finances only" in chat_spy["audience"]
+
+
+def test_chat_cannot_ask_about_someone_not_shared(client, chat_spy) -> None:
+    # Belmont doesn't share with Sofi → Sofi can't ask about him
+    r = client.post("/api/chat", json={"message": "hola", "view_user_id": "u-belmont"}, headers=_auth("u-sofi"))
+    assert r.status_code == 403
+    assert "visible" not in chat_spy

@@ -803,6 +803,14 @@ td.amt, th.amt { text-align: right; }
 .guide-title { display: block; font-weight: 500; font-size: 14px; }
 .guide-desc { display: block; font-size: 12px; color: var(--text-mute); margin-top: 2px; }
 
+/* ── Chat ── */
+.chat-suggestions { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 38px; }
+.chat-chip {
+  padding: 8px 12px; border-radius: 99px; font-size: 13px;
+  border: 1px solid rgba(129, 140, 248, 0.35); background: var(--primary-soft); color: var(--text);
+}
+.chat-chip:hover { background: rgba(129, 140, 248, 0.2); }
+
 /* ── Scrollbars ── */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
