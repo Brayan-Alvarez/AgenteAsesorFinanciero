@@ -37,7 +37,7 @@ export const TUTORIALS = {
     steps: [
       { icon: '🎯', title: 'Un tope por categoría', body: 'Define cuánto quieres gastar al mes en cada categoría. Se mantiene igual hasta que lo cambies.' },
       { icon: '🔒', title: 'Fijos y variables', body: 'Las suscripciones, cuotas y gastos fijos se suman solos al presupuesto. Lo demás es tu gasto del día a día.' },
-      { icon: '🗂️', title: 'Las pestañas', body: 'Aquí también registras tus Ingresos, Deudas, Suscripciones y Gastos fijos. Cada pestaña tiene su propia guía.' },
+      { icon: '🗂️', title: 'Las pestañas', body: 'Aquí también registras tus Ingresos, Deudas, Ahorros, Suscripciones y Gastos fijos. Cada pestaña tiene su propia guía.' },
       { icon: '👥', title: 'Cada quien el suyo', body: 'En un grupo, cada persona define su propio presupuesto. La vista Grupo los suma.' },
     ],
   },
@@ -58,6 +58,16 @@ export const TUTORIALS = {
       { icon: '🤖', title: 'Cuotas automáticas', body: 'Si activas el pago automático, la cuota cuenta como gasto desde el día 1 y se abona a la deuda en su fecha real.' },
       { icon: '➕', title: 'Abonos extra', body: 'Usa “Abonar” para registrar pagos adicionales; bajan el saldo y aparecen en tus transacciones.' },
       { icon: '🔁', title: 'Retanqueos', body: 'Si pides más dinero sobre la misma deuda, usa “Retanquear”: sube el saldo y se registra como ingreso del mes.' },
+    ],
+  },
+
+  'presupuesto-savings': {
+    title: 'Tus ahorros',
+    steps: [
+      { icon: '🐷', title: 'CDT, fondos y bolsillos', body: 'Registra cada ahorro con lo que tienes hoy y su tasa de rendimiento (E.A.).' },
+      { icon: '📈', title: 'Cuánto gana tu dinero', body: 'Te mostramos cuánto rinde al mes, cuánto tendrías en 12 meses y, en los CDT, cuánto recibirás al vencimiento.' },
+      { icon: '↕️', title: 'Ahorrar y retirar', body: 'Al ahorrar, el dinero cuenta como ahorro del mes, no como gasto. Al retirar, entra como ingreso, pero no se toma como ingreso fijo.' },
+      { icon: '🔄', title: 'Actualiza el saldo', body: 'De vez en cuando escribe el saldo que muestra tu banco: la diferencia queda como rendimiento.' },
     ],
   },
 

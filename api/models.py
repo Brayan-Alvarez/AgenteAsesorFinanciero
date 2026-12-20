@@ -591,3 +591,51 @@ class ShareUpdate(BaseModel):
 
 class RoleUpdate(BaseModel):
     role: Literal["admin", "member"]
+
+
+# ---------------------------------------------------------------------------
+# Savings products (CDT, fondos, bolsillos)
+# ---------------------------------------------------------------------------
+
+SavingsType = Literal["cdt", "fund", "pocket"]
+
+
+class SavingsProductCreate(BaseModel):
+    type: SavingsType
+    name: str = Field(..., min_length=1, max_length=60)
+    opening_balance: int = Field(0, ge=0)          # monto actual al registrarlo
+    user_id: Optional[str] = None                   # None = de todo el grupo
+    institution: Optional[str] = Field(None, max_length=60)
+    annual_rate: Optional[float] = Field(None, ge=0, le=100)   # EA %
+    start_date: Optional[str] = None
+    maturity_date: Optional[str] = None             # solo CDT
+    color: str = "#10b981"
+    notes: Optional[str] = None
+
+
+class SavingsProductUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=60)
+    institution: Optional[str] = Field(None, max_length=60)
+    annual_rate: Optional[float] = Field(None, ge=0, le=100)
+    start_date: Optional[str] = None
+    maturity_date: Optional[str] = None
+    color: Optional[str] = None
+    status: Optional[Literal["active", "closed"]] = None
+    notes: Optional[str] = None
+
+
+class SavingsMovementCreate(BaseModel):
+    type: Literal["deposit", "withdrawal"]
+    amount: int = Field(..., gt=0)
+    date: str
+    user_id: Optional[str] = None
+    notes: Optional[str] = None
+    # True: also record it in the month's transactions (money left / came back to your account)
+    record_transaction: bool = True
+
+
+class SavingsBalanceUpdate(BaseModel):
+    """'Actualizar saldo': the real value the bank shows today."""
+    balance: int = Field(..., ge=0)
+    date: str
+    notes: Optional[str] = None

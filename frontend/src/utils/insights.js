@@ -5,20 +5,25 @@
  * calculation is easy to read and reason about on its own.
  *
  * Vocabulary used across the Dashboard:
- *   income            everything that came in (salary, primas, retanqueos...)
- *   ownIncome         income minus borrowed money ("Préstamos recibidos") —
- *                     used for projections, because a loan isn't recurring
+ *   income            everything that came in (salary, primas, retanqueos, retiros...)
+ *   ownIncome         income minus money that isn't really earned: borrowed money
+ *                     ("Préstamos recibidos") and money taken out of your own
+ *                     savings ("Retiros de ahorro") — used for savings rate and
+ *                     projections, because neither is recurring income
  *   expense           everything that went out
  *   fixed / variable  fixed = subscriptions, debt installments, gastos fijos
  *                     (known from day 1); variable = everything else
  *   savingsTransfers  expenses in a savings category ("Ahorro…"): money moved to
  *                     savings is an expense for the cash flow but it IS saved
- *   saved             balance + savingsTransfers
+ *   saved             ownIncome − consumption (expense − savingsTransfers): what you
+ *                     earned and didn't consume. Withdrawing savings to spend them
+ *                     lowers it, as it should.
  */
 
 import { filterTxns } from '../data/seed.js';
 
 export const LOANS_CATEGORY = 'Préstamos recibidos';
+export const SAVINGS_WITHDRAWAL_CATEGORY = 'Retiros de ahorro';
 
 const isSavingsCategory = (name = '') => /ahorro/i.test(name);
 const sum = (list, pick) => list.reduce((s, x) => s + pick(x), 0);
@@ -39,18 +44,20 @@ export function monthTotals(transactions, userFilter, year, month, categories = 
 
   const income   = sum(incomeTx, t => t.amount);
   const loans    = sum(incomeTx.filter(t => catName(t) === LOANS_CATEGORY), t => t.amount);
+  const withdrawals = sum(incomeTx.filter(t => catName(t) === SAVINGS_WITHDRAWAL_CATEGORY), t => t.amount);
+  const ownIncome = income - loans - withdrawals;
   const expense  = sum(expenseTx, t => t.amount);
   const fixed    = sum(expenseTx.filter(t => t.subscriptionId || t.debtId || t.recurringExpenseId), t => t.amount);
   const savingsTransfers = sum(expenseTx.filter(t => isSavingsCategory(catName(t))), t => t.amount);
   const balance  = income - expense;
-  const saved    = balance + savingsTransfers;
+  const saved    = ownIncome - (expense - savingsTransfers);
 
   return {
     year, month, count: txns.length,
-    income, loans, ownIncome: income - loans,
+    income, loans, withdrawals, ownIncome,
     expense, fixed, variable: expense - fixed,
     savingsTransfers, balance, saved,
-    savingsRate: income - loans > 0 ? saved / (income - loans) : null,
+    savingsRate: ownIncome > 0 ? saved / ownIncome : null,
   };
 }
 

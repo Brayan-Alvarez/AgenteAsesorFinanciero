@@ -838,6 +838,51 @@ def get_financial_overview() -> dict:
         return f"Error loading financial overview: {exc}"
 
 
+@tool
+def get_savings_summary() -> dict:
+    """
+    Return the user's savings products: CDTs, investment funds and savings pockets.
+
+    Use this tool when the user asks:
+    - "¿Cuánto tenemos ahorrado?"
+    - "¿Cuánto me rinde el CDT?" / "¿Cuándo vence el CDT?"
+    - "¿Cuánto tendré en el fondo en un año?"
+    - Any question about savings, investments, CDT or bolsillos.
+
+    Returns:
+        total_balance (COP), total_monthly_yield (estimated COP per month from each
+        product's effective annual rate), total_value_in_12m (balance + 12 months of
+        yield, without new deposits), and `products`: one dict each with
+        name, type (CDT | Fondo | Bolsillo), institution, balance, annual_rate (EA %),
+        monthly_yield, value_in_12m, maturity_date and value_at_maturity (CDT only),
+        total_yield (gains/losses recorded since it was added), owner.
+    """
+    try:
+        products = q.get_savings_products()
+        rows = [{
+            "name":              p["name"],
+            "type":              q.SAVINGS_TYPES.get(p["type"], p["type"]),
+            "institution":       p.get("institution"),
+            "balance":           p["balance"],
+            "annual_rate":       float(p["annual_rate"]) if p.get("annual_rate") is not None else None,
+            "monthly_yield":     p["monthly_yield"],
+            "value_in_12m":      p["value_in_12m"],
+            "maturity_date":     p.get("maturity_date"),
+            "value_at_maturity": p.get("value_at_maturity"),
+            "total_yield":       p.get("total_yield", 0),
+            "owner":             (p.get("users") or {}).get("name") or "Todo el grupo",
+        } for p in products]
+        return {
+            "total_balance":       sum(r["balance"] for r in rows),
+            "total_monthly_yield": sum(r["monthly_yield"] for r in rows),
+            "total_value_in_12m":  sum(r["value_in_12m"] for r in rows),
+            "products":            rows,
+        }
+    except Exception as exc:
+        logger.exception("get_savings_summary failed.")
+        return {"error": f"Could not load savings products: {exc}"}
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Convenience list — imported by graph.py when binding tools to the LLM.
 # ──────────────────────────────────────────────────────────────────────────────
@@ -848,6 +893,7 @@ TOOLS = [
     simulate_purchase,
     get_debt_summary,
     simulate_debt_extra_payment,
+    get_savings_summary,
     get_income_summary,
     get_subscriptions_summary,
     get_spending_behavior,

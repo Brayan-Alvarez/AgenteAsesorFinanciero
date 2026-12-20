@@ -1815,6 +1815,175 @@ def save_ai_rules(rules: list[dict]) -> None:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# SAVINGS PRODUCTS — CDT, fondos y bolsillos
+# ══════════════════════════════════════════════════════════════════════════════
+# The current balance is never stored: it's computed from the opening balance
+# plus every movement, the same way debts compute their pending amount. That
+# keeps a full history and makes deleting a wrong movement fix the balance.
+#
+# Deposits/withdrawals can also create a transaction so the month's cash flow
+# adds up: money moved INTO savings left your account (expense in "Ahorro e
+# inversión", which the Dashboard counts as saved, not spent); money taken OUT
+# came back (income in "Retiros de ahorro", which projections don't treat as
+# recurring income). Adjustments never create transactions: they're the bank
+# reporting a new value (yield or loss), not money you moved.
+
+SAVINGS_TYPES = {"cdt": "CDT", "fund": "Fondo", "pocket": "Bolsillo"}
+
+
+def _compute_savings_stats(product: dict) -> dict:
+    """balance, total_deposited, total_withdrawn, total_yield, monthly_yield, value_in_12m,
+    value_at_maturity (CDT). Rates are effective annual (EA)."""
+    moves = product.get("savings_movements") or []
+    deposited = sum(m["amount"] for m in moves if m["type"] == "deposit")
+    withdrawn = sum(m["amount"] for m in moves if m["type"] == "withdrawal")
+    adjusted  = sum(m["amount"] for m in moves if m["type"] == "adjustment")
+    balance = product.get("opening_balance", 0) + deposited - withdrawn + adjusted
+
+    rate = float(product.get("annual_rate") or 0) / 100
+    monthly_rate = (1 + rate) ** (1 / 12) - 1 if rate > 0 else 0.0
+
+    value_at_maturity = None
+    if product.get("type") == "cdt" and product.get("maturity_date"):
+        days_left = max((_date_cls.fromisoformat(product["maturity_date"][:10]) - _date_cls.today()).days, 0)
+        value_at_maturity = round(balance * (1 + rate) ** (days_left / 365))
+
+    product["savings_movements"] = sorted(moves, key=lambda m: (m["date"], m.get("created_at") or ""), reverse=True)
+    product.update(
+        balance=balance,
+        total_deposited=deposited,
+        total_withdrawn=withdrawn,
+        total_yield=adjusted,
+        monthly_yield=round(max(balance, 0) * monthly_rate),
+        value_in_12m=round(max(balance, 0) * (1 + rate)),
+        value_at_maturity=value_at_maturity,
+    )
+    return product
+
+
+def _attach_savings_movements(products: list[dict]) -> list[dict]:
+    for p in products:
+        p["savings_movements"] = []
+    if products:
+        rows = _sb().table("savings_movements").select("*") \
+            .in_("product_id", [p["id"] for p in products]).execute().data
+        for row in rows:
+            next(p for p in products if p["id"] == row["product_id"])["savings_movements"].append(row)
+    return [_compute_savings_stats(p) for p in products]
+
+
+def get_savings_products(include_closed: bool = False) -> list[dict]:
+    q = _by_household_owner(_sb().table("savings_products").select("*, users(id, name, color, avatar)"))
+    if not include_closed:
+        q = q.eq("status", "active")
+    return _attach_savings_movements(q.order("created_at").execute().data)
+
+
+def get_savings_product(product_id: str) -> dict:
+    row = _ensure("savings_products", product_id, _by_household_owner, "*, users(id, name, color, avatar)")
+    return _attach_savings_movements([row])[0]
+
+
+def create_savings_product(
+    type_: str, name: str, opening_balance: int,
+    user_id: Optional[str] = None, institution: Optional[str] = None,
+    annual_rate: Optional[float] = None, start_date: Optional[str] = None,
+    maturity_date: Optional[str] = None, color: str = "#10b981", notes: Optional[str] = None,
+) -> dict:
+    _ensure_user(user_id, allow_shared=True)
+    row = _sb().table("savings_products").insert({
+        "household_id":    _hh(),
+        "user_id":         user_id,
+        "type":            type_,
+        "name":            name,
+        "institution":     institution,
+        "opening_balance": opening_balance,
+        "annual_rate":     annual_rate,
+        "start_date":      start_date or str(_date_cls.today()),
+        "maturity_date":   maturity_date if type_ == "cdt" else None,
+        "color":           color,
+        "status":          "active",
+        "notes":           notes,
+    }).execute().data[0]
+    return get_savings_product(row["id"])
+
+
+def update_savings_product(product_id: str, **fields) -> dict:
+    _ensure("savings_products", product_id, _by_household_owner, "id")
+    if "user_id" in fields:
+        _ensure_user(fields["user_id"], allow_shared=True)
+    _sb().table("savings_products").update(fields).eq("id", product_id).execute()
+    return get_savings_product(product_id)
+
+
+def delete_savings_product(product_id: str) -> None:
+    """Deletes the product and its movement history. Transactions it created stay:
+    they're part of what really happened in each month's cash flow."""
+    _ensure("savings_products", product_id, _by_household_owner, "id")
+    _sb().table("savings_products").delete().eq("id", product_id).execute()
+
+
+def create_savings_movement(
+    product_id: str, type_: str, amount: int, date: str,
+    user_id: Optional[str] = None, notes: Optional[str] = None,
+    record_transaction: bool = True,
+) -> dict:
+    product = get_savings_product(product_id)
+    actor = user_id or product.get("user_id") or current_scope().user_id
+    _ensure_user(actor)
+
+    if type_ == "withdrawal" and amount > product["balance"]:
+        raise NotAllowed(f"No puedes retirar más de lo que hay en {product['name']} "
+                         f"(${product['balance']:,}).".replace(",", "."))
+
+    tx_id = None
+    if record_transaction and type_ in ("deposit", "withdrawal"):
+        label = SAVINGS_TYPES.get(product["type"], "Ahorro")
+        if type_ == "deposit":
+            cat_id = _get_or_create_named_category(
+                "Ahorro e inversión", {"icon": "🐷", "color": "#10b981", "type": "fixed", "sort_order": 13},
+            )
+            description, tx_type = f"Ahorro · {product['name']}", "expense"
+        else:
+            cat_id = _get_or_create_named_category(
+                "Retiros de ahorro", {"icon": "🏧", "color": "#0ea5e9", "type": "variable", "sort_order": 2},
+            )
+            description, tx_type = f"Retiro · {product['name']}", "income"
+        tx_id = _sb().table("transactions").insert({
+            "user_id": actor, "date": date, "category_id": cat_id, "description": description,
+            "amount": amount, "type": tx_type, "notes": notes or f"{label}: {product['name']}",
+        }).execute().data[0]["id"]
+
+    return _sb().table("savings_movements").insert({
+        "product_id": product_id, "type": type_, "amount": amount, "date": date,
+        "user_id": actor, "transaction_id": tx_id, "notes": notes,
+    }).execute().data[0]
+
+
+def update_savings_balance(product_id: str, real_balance: int, date: str, notes: Optional[str] = None) -> dict:
+    """'Actualizar saldo': record the difference to the bank's value as an adjustment (yield)."""
+    product = get_savings_product(product_id)
+    diff = real_balance - product["balance"]
+    if diff != 0:
+        _sb().table("savings_movements").insert({
+            "product_id": product_id, "type": "adjustment", "amount": diff, "date": date,
+            "user_id": current_scope().user_id, "notes": notes or "Actualización del saldo",
+        }).execute()
+    return get_savings_product(product_id)
+
+
+def delete_savings_movement(movement_id: str) -> None:
+    """Removes the movement and the transaction it created (if any)."""
+    rows = _sb().table("savings_movements").select("*").eq("id", movement_id).execute().data
+    if not rows:
+        raise NotFoundInScope()
+    _ensure("savings_products", rows[0]["product_id"], _by_household_owner, "id")
+    _sb().table("savings_movements").delete().eq("id", movement_id).execute()
+    if rows[0].get("transaction_id"):
+        _sb().table("transactions").delete().eq("id", rows[0]["transaction_id"]).execute()
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # AUTH + HOUSEHOLDS — runs WITHOUT a scope (login / registration happen before it)
 # ══════════════════════════════════════════════════════════════════════════════
 # These functions take explicit ids instead of reading current_scope(). The API
@@ -1945,10 +2114,11 @@ def delete_member(user_id: str) -> None:
     sb.table("debt_payments").update({"paid_by": None}).eq("paid_by", user_id).execute()
     sb.table("debt_disbursements").update({"received_by": None}).eq("received_by", user_id).execute()
     sb.table("budget_history").update({"changed_by": None}).eq("changed_by", user_id).execute()
+    sb.table("savings_movements").update({"user_id": None}).eq("user_id", user_id).execute()
     # statement_imports → cascades to the transactions they created
     for table in ("statement_imports", "transactions", "budget_history", "budget",
                   "income_history", "income", "primas"):
         sb.table(table).delete().eq("user_id", user_id).execute()
-    for table in ("subscriptions", "recurring_expenses", "debts"):
+    for table in ("subscriptions", "recurring_expenses", "debts", "savings_products"):
         sb.table(table).delete().eq("user_id", user_id).execute()
     sb.table("users").delete().eq("id", user_id).execute()

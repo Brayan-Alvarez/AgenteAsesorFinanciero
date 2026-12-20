@@ -19,6 +19,7 @@ import {
   getDebts, processDebtInstallments,
   generateIncomeTransactions,
   getPrimas, processPrimas,
+  getSavings,
 } from '../api/client.js';
 
 const AppContext = createContext(null);
@@ -70,6 +71,7 @@ export function AppProvider({ children }) {
   const [recurringExpenses,  setRecurringExpenses]  = useState([]);
   const [debts,          setDebts]          = useState([]);
   const [primas,         setPrimas]         = useState([]);
+  const [savings,        setSavings]        = useState([]);   // CDT, fondos, bolsillos
   const [isLoadingTxns,  setIsLoadingTxns]  = useState(true);
   const [txnsError,      setTxnsError]      = useState(null);
 
@@ -152,6 +154,10 @@ export function AppProvider({ children }) {
     getPrimas()
       .then(p => setPrimas(p))
       .catch(err => console.warn('Failed to load primas:', err));
+
+    getSavings()
+      .then(setSavings)
+      .catch(err => console.warn('Failed to load savings products:', err));
   }, []);
 
   // ── Transaction CRUD (hits real Supabase via API) ─────────────────────────
@@ -334,6 +340,14 @@ export function AppProvider({ children }) {
     }
   }, []);
 
+  const reloadSavings = useCallback(async () => {
+    try {
+      setSavings(await getSavings());
+    } catch (err) {
+      console.error('Failed to reload savings products:', err);
+    }
+  }, []);
+
   const addPrimaLocal    = useCallback((p) => setPrimas(prev => [...prev, p]), []);
   const updatePrimaLocal = useCallback((p) => setPrimas(prev => prev.map(x => x.id === p.id ? p : x)), []);
   const removePrimaLocal = useCallback((id) => setPrimas(prev => prev.filter(x => x.id !== id)), []);
@@ -388,6 +402,10 @@ export function AppProvider({ children }) {
     // Debt management
     reloadDebts,
 
+    // Savings products (CDT, fondos, bolsillos)
+    savings,
+    reloadSavings,
+
     // Prima management
     primas,
     reloadPrimas,
@@ -408,6 +426,7 @@ export function AppProvider({ children }) {
     reloadRecurringExpenses, addRecurringExpenseLocal, removeRecurringExpenseLocal, updateRecurringExpenseLocal,
     debts, debtsBySubcategoryId, reloadDebts,
     primas, reloadPrimas, addPrimaLocal, updatePrimaLocal, removePrimaLocal,
+    savings, reloadSavings,
     chatHistory,
   ]);
 

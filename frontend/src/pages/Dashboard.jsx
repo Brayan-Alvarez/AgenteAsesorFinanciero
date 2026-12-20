@@ -44,7 +44,7 @@ const EXCLUDED_FROM_BUDGET = new Set(['Ingresos', 'Suscripciones']);
 
 export default function Dashboard({ openTxnForm }) {
   const {
-    transactions, categories, subscriptions, recurringExpenses, debts,
+    transactions, categories, subscriptions, recurringExpenses, debts, savings,
     users, userFilter, setUserFilter, isLoadingTxns,
   } = useAppContext();
   const { me } = useAuth();
@@ -130,9 +130,10 @@ export default function Dashboard({ openTxnForm }) {
   // ── Future ─────────────────────────────────────────────────────────────────
   const projectedExpense = projectMonthEnd(current, today, daysInMonth);
   const recent3 = completeMonths.slice(-3);
-  // Monthly net with own income (borrowed money isn't recurring)
-  const avgNet = recent3.length ? recent3.reduce((s, m) => s + m.ownIncome + m.savingsTransfers - m.expense, 0) / recent3.length : null;
+  // Monthly saved with own income (borrowed money / savings withdrawals aren't recurring)
+  const avgNet = recent3.length ? recent3.reduce((s, m) => s + m.saved, 0) / recent3.length : null;
   const visibleDebts = debts.filter(d => d.status === 'active' && (userFilter === 'all' || !d.user_id || d.user_id === userFilter));
+  const visibleSavings = savings.filter(p => userFilter === 'all' || !p.user_id || p.user_id === userFilter);
 
   if (isLoadingTxns) {
     return <div className="splash" style={{ minHeight: '60vh' }}>Cargando tus datos…</div>;
@@ -185,7 +186,9 @@ export default function Dashboard({ openTxnForm }) {
 
       <div className="grid grid-4" style={{ marginBottom: 18 }}>
         <Kpi label="Entró" value={fmt(current.income, { compact: true })} color="var(--green)"
-             foot={current.loans > 0 ? `Incluye ${fmt(current.loans, { compact: true })} prestados` : 'Ingresos del mes'} />
+             foot={current.loans + current.withdrawals > 0
+               ? `Incluye ${fmt(current.loans + current.withdrawals, { compact: true })} de préstamos o retiros de ahorro`
+               : 'Ingresos del mes'} />
         <Kpi label="Salió" value={fmt(current.expense, { compact: true })}
              foot={expenseDelta === null ? 'Gastos del mes' : (
                <>
@@ -346,13 +349,20 @@ export default function Dashboard({ openTxnForm }) {
             value={avgNet === null ? '—' : fmt(Math.abs(avgNet * n), { compact: true })}
             foot={avgNet === null
               ? 'Necesitamos al menos un mes completo registrado para proyectar.'
-              : `Si cada mes te queda lo de tu promedio reciente (${fmt(avgNet, { compact: true, sign: true })}), sin contar dinero prestado.`}
+              : `Si cada mes ahorras lo de tu promedio reciente (${fmt(avgNet, { compact: true, sign: true })}), sin contar préstamos ni retiros.`}
             tone={avgNet === null ? 'neutral' : avgNet >= 0 ? 'good' : 'bad'}
           />
         ))}
       </div>
 
-      <DebtsOutlook debts={visibleDebts} onManage={() => navigate('/presupuesto')} />
+      <div className="grid grid-12">
+        <div className="col-6">
+          <SavingsOutlook products={visibleSavings} debts={visibleDebts} onManage={() => navigate('/presupuesto')} />
+        </div>
+        <div className="col-6">
+          <DebtsOutlook debts={visibleDebts} onManage={() => navigate('/presupuesto')} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -513,7 +523,7 @@ function PastStats({ months }) {
       <div className="card-head"><div className="card-title">Tus promedios</div></div>
       <div style={{ display: 'grid', gap: 14 }}>
         <Stat label="Gastas al mes" value={fmt(avg(m => m.expense), { compact: true })} />
-        <Stat label="Te entra al mes" value={fmt(avg(m => m.ownIncome), { compact: true })} hint="sin contar préstamos" />
+        <Stat label="Te entra al mes" value={fmt(avg(m => m.ownIncome), { compact: true })} hint="sin préstamos ni retiros" />
         <Stat label="Ahorras" value={avgRate === null ? '—' : `${Math.round(avgRate * 100)}%`} hint="de lo que ganas" />
         <Stat label="Tu mejor mes" value={`${MONTHS_LONG[best.month - 1]}`} hint={`guardaste ${fmt(best.saved, { compact: true })}`} />
       </div>
@@ -546,10 +556,62 @@ function ProjectionCard({ label, value, foot, tone }) {
   );
 }
 
+/** Savings products: how much there is, what it earns, and what's coming (CDT maturities). */
+function SavingsOutlook({ products, debts, onManage }) {
+  if (products.length === 0) {
+    return (
+      <div className="card" style={{ height: '100%' }}>
+        <div className="card-head"><div className="card-title">Tus ahorros</div></div>
+        <div style={{ fontSize: 13, color: 'var(--text-dim)', lineHeight: 1.5, marginBottom: 14 }}>
+          Registra tus CDT, fondos o bolsillos para ver cuánto gana tu dinero y cuánto tendrás más adelante.
+        </div>
+        <button className="btn" onClick={onManage}>Agregar un ahorro</button>
+      </div>
+    );
+  }
+  const total = products.reduce((s, p) => s + p.balance, 0);
+  const monthly = products.reduce((s, p) => s + p.monthly_yield, 0);
+  const in12 = products.reduce((s, p) => s + p.value_in_12m, 0);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const nextCdt = products
+    .filter(p => p.type === 'cdt' && p.maturity_date && p.maturity_date >= todayIso)
+    .sort((a, b) => a.maturity_date.localeCompare(b.maturity_date))[0];
+  const owed = debts.reduce((s, d) => s + (d.pending_amount ?? 0), 0);
+
+  return (
+    <div className="card" style={{ height: '100%' }}>
+      <div className="card-head">
+        <div className="card-title">Tus ahorros</div>
+        <button className="card-action" onClick={onManage}>Gestionar →</button>
+      </div>
+      <div style={{ fontSize: 14, lineHeight: 1.6 }}>
+        Tienes <strong className="mono" style={{ color: 'var(--green)' }}>{fmt(total)}</strong> ahorrados
+        {monthly > 0 && <>, que ganan ≈ <strong className="mono">{fmt(monthly)}</strong> al mes</>}.
+        {in12 > total && <> En 12 meses serían ≈ <strong className="mono">{fmt(in12)}</strong> sin nuevos aportes.</>}
+      </div>
+      {nextCdt && (
+        <div className="debt-line" style={{ marginTop: 12 }}>
+          <span style={{ fontSize: 18 }}>🏦</span>
+          <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>
+            <strong>{nextCdt.name}</strong> vence en {monthYear(new Date(`${nextCdt.maturity_date}T12:00:00`))}
+          </span>
+          <span className="mono" style={{ fontSize: 13 }}>≈ {fmt(nextCdt.value_at_maturity, { compact: true })}</span>
+        </div>
+      )}
+      {owed > 0 && (
+        <div style={{ fontSize: 12, color: 'var(--text-mute)', marginTop: 12 }}>
+          Ahorros menos deudas: <strong className="mono" style={{ color: total - owed >= 0 ? 'var(--green)' : 'var(--red)' }}>
+            {fmt(total - owed, { sign: true })}</strong>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DebtsOutlook({ debts, onManage }) {
   if (debts.length === 0) {
     return (
-      <div className="card">
+      <div className="card" style={{ height: '100%' }}>
         <div className="card-head"><div className="card-title">Tus deudas</div></div>
         <div style={{ fontSize: 13, color: 'var(--text-dim)' }}>
           No tienes deudas activas registradas. Si tienes créditos o tarjetas, agrégalos en Presupuesto para saber cuándo terminarás de pagarlos.
@@ -567,7 +629,7 @@ function DebtsOutlook({ debts, onManage }) {
   const totalPending = debts.reduce((s, d) => s + (d.pending_amount ?? 0), 0);
 
   return (
-    <div className="card">
+    <div className="card" style={{ height: '100%' }}>
       <div className="card-head">
         <div className="card-title">Tus deudas</div>
         <button className="card-action" onClick={onManage}>Gestionar →</button>

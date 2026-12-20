@@ -469,3 +469,39 @@ export async function reviewImportedTransactions(items) {
   const response = await api.post('/api/imports/review', { items });
   return response.data;
 }
+
+// ── Savings products (CDT, fondos, bolsillos) ─────────────────────────────────
+
+export async function getSavings({ includeClosed = false } = {}) {
+  const response = await api.get('/api/savings', { params: includeClosed ? { include_closed: true } : {} });
+  return response.data;
+}
+
+export async function createSavings(data) {
+  const response = await api.post('/api/savings', data);
+  return response.data;
+}
+
+export async function updateSavings(id, data) {
+  const response = await api.put(`/api/savings/${id}`, data);
+  return response.data;
+}
+
+export async function deleteSavings(id) {
+  await api.delete(`/api/savings/${id}`);
+}
+
+// type: 'deposit' | 'withdrawal'; recordTransaction: also count it in the month's movements
+export async function addSavingsMovement(id, data) {
+  const response = await api.post(`/api/savings/${id}/movements`, data);
+  return response.data;
+}
+
+export async function updateSavingsBalance(id, data) {
+  const response = await api.post(`/api/savings/${id}/balance`, data);
+  return response.data;
+}
+
+export async function deleteSavingsMovement(movementId) {
+  await api.delete(`/api/savings-movements/${movementId}`);
+}

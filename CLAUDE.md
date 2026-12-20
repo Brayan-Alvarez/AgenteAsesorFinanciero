@@ -303,6 +303,10 @@ POST   /api/imports/parse                   → upload statement PDF (multipart)
 GET/POST /api/imports                       → list imports (stats) / commit reviewed preview
 GET/DELETE /api/imports/{id}                → import + its transactions / delete import (cascades)
 POST   /api/imports/review                  → confirm name/category of imported txns (learns rules)
+GET/POST/PUT/DELETE /api/savings            → savings products (CDT, fondos, bolsillos)
+POST   /api/savings/{id}/movements          → deposit / withdrawal (optionally as a transaction)
+POST   /api/savings/{id}/balance            → "actualizar saldo" (difference = yield)
+DELETE /api/savings-movements/{id}          → remove movement (+ its transaction)
 ```
 
 ---
@@ -861,6 +865,22 @@ recibe `{audience}` (quién pregunta y de quién son los datos).
 `useTutorialTopic()` para pestañas. Lo visto se guarda en `users.tutorials_seen`.
 **Regla:** todo mensaje visible va dirigido al usuario final — nunca mencionar tablas,
 migraciones, Supabase ni códigos HTTP en pantalla. Usar `errorMessage(err)` de `api/client.js`.
+
+### Phase 19 — Productos de ahorro: CDT, fondos y bolsillos ✅ COMPLETE
+- `savings_products` (tipo, entidad, dueño o "Todo el grupo", monto inicial, tasa EA, fechas de
+  CDT) + `savings_movements` (`deposit` / `withdrawal` / `adjustment`). El saldo NO se guarda:
+  se calcula como monto inicial + movimientos (igual que las deudas).
+- Depósito → gasto en "Ahorro e inversión" (el Dashboard lo cuenta como ahorro, no consumo).
+  Retiro → ingreso en "Retiros de ahorro" (no cuenta como ingreso propio en tasa de ahorro ni
+  proyecciones, igual que "Préstamos recibidos"). Ambos opcionales ("contarlo en mis movimientos").
+  "Actualizar saldo" → ajuste = rendimiento, sin transacción.
+- Calculados: `balance`, `monthly_yield`, `value_in_12m`, `value_at_maturity` (CDT), `total_yield`.
+- UI: pestaña "Ahorros" en Presupuesto (`components/savings/`), tarjeta "Tus ahorros" en el Futuro
+  del Inicio (incluye ahorros − deudas), tutorial `presupuesto-savings`, herramienta del agente
+  `get_savings_summary`.
+- `utils/insights.js`: `saved = ownIncome − (expense − savingsTransfers)`.
+
+**SQL migration requerida en Supabase:** `db/migrations/016_savings_products.sql` (después de 015).
 
 ---
 

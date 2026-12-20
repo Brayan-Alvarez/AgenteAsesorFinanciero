@@ -9,7 +9,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, ChevronUp, Edit2, HandCoins, Pin, Plus, RefreshCw, Trash2, TrendingUp, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronUp, Edit2, HandCoins, PiggyBank, Pin, Plus, RefreshCw, Trash2, TrendingUp, X } from 'lucide-react';
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { filterTxns } from '../data/seed.js';
@@ -27,6 +27,7 @@ import {
 } from '../api/client.js';
 import { fmt } from '../utils/format.js';
 import { useTutorialTopic } from '../components/tutorial/tutorialContext.js';
+import SavingsTab from '../components/savings/SavingsTab.jsx';
 import { computeAutoBudgetExtras } from '../utils/autoBudget.js';
 import Avatar from '../components/Avatar.jsx';
 import CategorySelector from '../components/CategorySelector.jsx';
@@ -2805,6 +2806,10 @@ export default function Budget() {
           Ingresos
         </button>
         <button className={tab === 'debts'  ? 'active' : ''} onClick={() => setTab('debts')}>Deudas</button>
+        <button className={tab === 'savings' ? 'active' : ''} onClick={() => setTab('savings')}>
+          <PiggyBank size={13} style={{ marginRight: 5 }} />
+          Ahorros
+        </button>
         <button className={tab === 'subs'   ? 'active' : ''} onClick={() => setTab('subs')}>
           <RefreshCw size={13} style={{ marginRight: 5 }} />
           Suscripciones
@@ -3568,6 +3573,9 @@ export default function Budget() {
           )}
         </>
       )}
+
+      {/* ── SAVINGS TAB (CDT, fondos, bolsillos) ──────────────────────────────── */}
+      {tab === 'savings' && <SavingsTab />}
 
       {/* ── SUBS TAB ──────────────────────────────────────────────────────────── */}
       {tab === 'subs' && (

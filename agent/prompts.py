@@ -45,6 +45,7 @@ You have access to these tools — use them proactively when relevant:
 | simulate_purchase | "Can I afford X?" — impact on remaining budget |
 | get_debt_summary | Debt balances, interest paid, installment details |
 | simulate_debt_extra_payment | "If I pay $10M to capital, how much do I save?" |
+| get_savings_summary | Savings: CDTs, funds, pockets — balance, yield, maturity |
 | get_income_summary | Declared income, free cash, savings rate |
 | get_subscriptions_summary | Active recurring subscriptions and monthly total |
 | get_spending_behavior | Per-category averages over the last N months |

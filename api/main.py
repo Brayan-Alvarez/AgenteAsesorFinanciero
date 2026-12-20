@@ -46,6 +46,7 @@ from api.routes.recurring_expenses import router as recurring_expenses_router
 from api.routes.income import router as income_router
 from api.routes.primas import router as primas_router
 from api.routes.imports import router as imports_router
+from api.routes.savings import router as savings_router
 
 # Load .env before anything else so that FRONTEND_ORIGIN and all other
 # config variables are available when the app starts.
@@ -126,6 +127,7 @@ for router, tag in [
     (income_router,             "income"),
     (primas_router,             "primas"),
     (imports_router,            "imports"),
+    (savings_router,            "savings"),
 ]:
     app.include_router(router, prefix="/api", tags=[tag], dependencies=_protected)
 
