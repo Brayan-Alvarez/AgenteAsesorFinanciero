@@ -645,6 +645,30 @@ td.amt, th.amt { text-align: right; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .spin { animation: spin 0.8s linear infinite; }
 
+/* ── Toast (temporary notification) ── */
+.toast {
+  position: fixed; top: 20px; right: 20px; z-index: 200;
+  width: min(400px, calc(100vw - 32px));
+  display: flex; gap: 10px; align-items: flex-start;
+  padding: 14px 14px 16px 16px; border-radius: 14px; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border-2);
+  box-shadow: 0 16px 48px -12px rgba(0, 0, 0, 0.6);
+  animation: toast-in 0.2s ease-out;
+}
+.toast.warn  { border-color: rgba(251, 191, 36, 0.45); }
+.toast.error { border-color: rgba(251, 113, 133, 0.5); }
+.toast-title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+.toast-body  { font-size: 13px; color: var(--text-dim); line-height: 1.5; }
+.toast-timer {
+  position: absolute; left: 0; bottom: 0; height: 3px; width: 100%;
+  background: var(--primary); transform-origin: left;
+  animation-name: toast-timer; animation-timing-function: linear; animation-fill-mode: forwards;
+}
+.toast.warn .toast-timer  { background: var(--amber); }
+.toast.error .toast-timer { background: var(--red); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@keyframes toast-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
 /* ── Scrollbars ── */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -661,6 +685,7 @@ td.amt, th.amt { text-align: right; }
   .grid-12 { grid-template-columns: 1fr; }
   .col-8, .col-6, .col-4 { grid-column: span 1; }
   .topbar { flex-wrap: wrap; gap: 14px; }
+  .toast { top: 12px; right: 16px; }
   .compare { grid-template-columns: 1fr; }
   .imp-row { flex-wrap: wrap; padding: 12px 16px; }
   .review-row {

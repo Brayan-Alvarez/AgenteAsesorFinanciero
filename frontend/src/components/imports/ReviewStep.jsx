@@ -13,7 +13,7 @@
  * POST /api/imports.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, LoaderCircle, RefreshCw, Sparkles,
 } from 'lucide-react';
@@ -23,6 +23,7 @@ import { commitImport, getImports } from '../../api/client.js';
 import { fmt } from '../../pages/Dashboard.jsx';
 import { categoryInfo, fmtDay, fmtRange, monthsInRange } from '../../utils/importFormat.js';
 import Avatar from '../Avatar.jsx';
+import Toast from '../Toast.jsx';
 import SourceBadge from './SourceBadge.jsx';
 
 const ORIGIN_LABELS = {
@@ -48,6 +49,9 @@ export default function ReviewStep({ preview, onBack, onDone }) {
   const [saving,   setSaving]   = useState(false);
   const [error,    setError]    = useState(null);
   const [otherOwner, setOtherOwner] = useState(null);
+  // Gemini failed while preparing the preview → warn (the import still works without it)
+  const [showAiWarning, setShowAiWarning] = useState(Boolean(preview.ai_warning));
+  const closeAiWarning = useCallback(() => setShowAiWarning(false), []);
 
   // Gentle warning if this card was imported before for the OTHER user
   useEffect(() => {
@@ -110,8 +114,23 @@ export default function ReviewStep({ preview, onBack, onDone }) {
 
   const presets = monthsInRange(periodFrom, periodTo);
 
+  const aiWarning = preview.ai_warning;
+
   return (
     <div>
+      {showAiWarning && aiWarning && (
+        <Toast tone="warn" title="⚠️ La IA no pudo ayudar esta vez" onClose={closeAiWarning}>
+          {aiWarning.message}
+          {aiWarning.missing_suggestions > 0 && (
+            <> {aiWarning.missing_suggestions} comercio{aiWarning.missing_suggestions === 1 ? '' : 's'} quedaron
+              en “Gastos varios”; los categorizas después de importar.</>
+          )}
+          {aiWarning.subscriptions_affected && (
+            <> Puede que alguna suscripción no se haya reconocido: revisa que no quede duplicada.</>
+          )}
+        </Toast>
+      )}
+
       {/* ── Statement summary + date range ─────────────────────────────── */}
       <div className="card" style={{ marginBottom: 18 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>

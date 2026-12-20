@@ -6,6 +6,10 @@ garbage, the import still works (rows just fall back to "Gastos varios" and
 subscriptions to name matching). Nothing here ever touches amounts or dates:
 the LLM only proposes labels (name + category) that the user reviews.
 
+Both return `(result, error)`: `error` is None when everything worked, or a short
+Spanish message for the user ("La API key de Gemini no es válida") so the UI can
+warn that suggestions are missing instead of failing silently.
+
 1. suggest_categories()       — merchant text → friendly name + category/subcategory.
                                 The user's own past decisions are sent as examples
                                 so the model learns the household's preferences.
@@ -57,6 +61,20 @@ class _SubscriptionLinkResult(BaseModel):
     links: list[_SubscriptionLink]
 
 
+def _friendly_error(exc: Exception) -> str:
+    """Turn a provider/network exception into a short message for the user."""
+    text = str(exc).lower()
+    if "api key" in text or "api_key" in text or "permission" in text or "401" in text or "403" in text:
+        return "La API key de Gemini no es válida o no tiene permisos."
+    if "quota" in text or "resource_exhausted" in text or "429" in text or "rate" in text:
+        return "Se agotó la cuota de Gemini por ahora."
+    if "timeout" in text or "timed out" in text or "deadline" in text:
+        return "Gemini tardó demasiado en responder."
+    if "connect" in text or "network" in text or "unreachable" in text:
+        return "No hubo conexión con el servicio de IA."
+    return "El servicio de IA respondió con un error."
+
+
 # ── Prompt helpers ────────────────────────────────────────────────────────────
 
 def _category_catalog(categories: list[dict]) -> tuple[str, dict[str, tuple[str, str | None]]]:
@@ -100,27 +118,29 @@ def suggest_categories(
     merchants: list[dict],
     categories: list[dict],
     user_examples: list[dict],
-) -> dict[str, dict]:
+) -> tuple[dict[str, dict], str | None]:
     """
     merchants:     [{"key": "JUAN VALDEZ TORRE CENTRAL", "amounts": [21420, 11900]}]
     categories:    active categories with nested subcategories
     user_examples: merchant_rules rows with source='user' (the user's decisions)
 
-    Returns {merchant key: {"display_name", "category_id", "subcategory_id"}}.
+    Returns ({merchant key: {"display_name", "category_id", "subcategory_id"}}, error).
     Merchants the model skipped or answered with invalid codes are left out.
+    If some batches fail, the successful ones are still returned along with the error.
     """
     if not merchants or not categories:
-        return {}
+        return {}, None
 
     catalog, codes = _category_catalog(categories)
     examples = _examples_text(user_examples, categories)
     results: dict[str, dict] = {}
+    error: str | None = None
 
     try:
         llm = get_llm().with_structured_output(_CategorizationResult)
     except (ValueError, NotImplementedError) as exc:
         logger.warning("Statement AI disabled — could not build LLM: %s", exc)
-        return {}
+        return {}, "La IA no está configurada en el servidor."
 
     for start in range(0, len(merchants), _BATCH_SIZE):
         batch = merchants[start:start + _BATCH_SIZE]
@@ -153,6 +173,7 @@ Responde una sugerencia por comercio, usando su número M."""
         # gracefully to "no suggestion" instead of breaking the whole import.
         except Exception as exc:  # noqa: BLE001 — see comment above
             logger.warning("Statement AI categorization failed: %s", exc)
+            error = _friendly_error(exc)
             continue
 
         for s in (answer.suggestions if answer else []):
@@ -169,7 +190,7 @@ Responde una sugerencia por comercio, usando su número M."""
                 "category_id":    cat[0],
                 "subcategory_id": sub_id,
             }
-    return results
+    return results, error
 
 
 # ── 2. Subscription ↔ statement merchant links ────────────────────────────────
@@ -177,15 +198,15 @@ Responde una sugerencia por comercio, usando su número M."""
 def suggest_subscription_links(
     subscriptions: list[dict],
     merchants: list[dict],
-) -> dict[str, str]:
+) -> tuple[dict[str, str], str | None]:
     """
     subscriptions: [{"id", "name", "amount"}] without a saved statement_match
     merchants:     [{"key", "amounts"}]
 
-    Returns {subscription id: merchant key} for the links the model is confident about.
+    Returns ({subscription id: merchant key}, error) for the links the model is confident about.
     """
     if not subscriptions or not merchants:
-        return {}
+        return {}, None
 
     subs_text = "\n".join(
         f"S{i} {s['name']} (aprox. ${s['amount']:,})".replace(",", ".")
@@ -212,7 +233,7 @@ COMERCIOS:
     # Optional helper — same graceful-degradation rule as suggest_categories()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Statement AI subscription linking failed: %s", exc)
-        return {}
+        return {}, _friendly_error(exc)
 
     links: dict[str, str] = {}
     for link in (answer.links if answer else []):
@@ -220,4 +241,4 @@ COMERCIOS:
             continue
         if 0 <= link.subscription_id < len(subscriptions) and 0 <= link.merchant_id < len(merchants):
             links[subscriptions[link.subscription_id]["id"]] = merchants[link.merchant_id]["key"]
-    return links
+    return links, None

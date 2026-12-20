@@ -31,6 +31,7 @@ def fake(monkeypatch):
         rules=[],
         ai_categories={},
         ai_links={},
+        ai_error=None,
         ai_calls=[],
         inserted=[],
         updated=[],
@@ -43,12 +44,13 @@ def fake(monkeypatch):
 
     def suggest_categories(merchants, _cats, _examples):
         state.ai_calls.append([m["key"] for m in merchants])
-        return {m["key"]: state.ai_categories[m["key"]] for m in merchants if m["key"] in state.ai_categories}
+        found = {m["key"]: state.ai_categories[m["key"]] for m in merchants if m["key"] in state.ai_categories}
+        return found, state.ai_error
 
     q = importer.q
     monkeypatch.setattr(importer, "parse_statement", parse)
     monkeypatch.setattr(importer, "suggest_categories", suggest_categories)
-    monkeypatch.setattr(importer, "suggest_subscription_links", lambda subs, merchants: state.ai_links)
+    monkeypatch.setattr(importer, "suggest_subscription_links", lambda subs, merchants: (state.ai_links, None))
     monkeypatch.setattr(q, "get_transactions_between", lambda *_: state.existing)
     monkeypatch.setattr(q, "get_subscriptions", lambda **_: state.subscriptions)
     monkeypatch.setattr(q, "get_categories", lambda: CATEGORIES)
@@ -170,3 +172,23 @@ def test_commit_applies_each_decision(fake) -> None:
                                        "notes": "Monto real según extracto Davivienda"})]
     assert fake.sub_updates == [("s1", {"statement_match": "RAILWAY"})]
     assert [r["pattern"] for r in fake.ai_rules] == ["UBER RIDES"]
+
+
+def test_ai_failure_is_reported_as_a_warning(fake) -> None:
+    fake.rows = [
+        StatementRow(date(2026, 11, 3), "UBER RIDES", 18_946, "1"),
+        StatementRow(date(2026, 11, 4), "CARULLA CASTILLA", 365_400, "2"),
+    ]
+    fake.ai_error = "La API key de Gemini no es válida o no tiene permisos."
+    result = importer.build_preview(b"%PDF", "x.pdf", USER)
+
+    assert result["ai_warning"]["message"] == fake.ai_error
+    assert result["ai_warning"]["missing_suggestions"] == 2
+    # The import still works: rows fall back to "Gastos varios"
+    assert all(r["suggestion"]["source"] == "default" for r in result["rows"])
+
+
+def test_no_warning_when_ai_works(fake) -> None:
+    fake.rows = [StatementRow(date(2026, 11, 3), "UBER RIDES", 18_946, "1")]
+    fake.ai_categories = {"UBER RIDES": {"display_name": "Uber", "category_id": MISC, "subcategory_id": None}}
+    assert importer.build_preview(b"%PDF", "x.pdf", USER)["ai_warning"] is None

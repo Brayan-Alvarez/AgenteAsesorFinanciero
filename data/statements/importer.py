@@ -65,7 +65,7 @@ def build_preview(pdf_bytes: bytes, file_name: str | None, user_id: str,
     already = _already_imported(rows, previously_imported)
     pending = [r for r in rows if r["index"] not in already]
 
-    sub_matches = _match_subscriptions(pending, registered, user_id)
+    sub_matches, sub_ai_error = _match_subscriptions(pending, registered, user_id)
     used_txn_ids = {m.transaction["id"] for m in sub_matches.values() if m.transaction}
 
     duplicates = find_duplicates(
@@ -73,9 +73,17 @@ def build_preview(pdf_bytes: bytes, file_name: str | None, user_id: str,
         [t for t in registered if t["id"] not in used_txn_ids],
     )
 
-    suggestions, ai_count = _suggest(
+    suggestions, ai_count, ai_missing, cat_ai_error = _suggest(
         [r for r in pending if r["index"] not in sub_matches]
     )
+
+    # If Gemini failed, tell the user (instead of silently falling back to "Gastos varios")
+    ai_error = cat_ai_error or sub_ai_error
+    ai_warning = {
+        "message":                ai_error,
+        "missing_suggestions":    ai_missing,              # merchants left without an AI suggestion
+        "subscriptions_affected": sub_ai_error is not None,  # some subscriptions may not be matched
+    } if ai_error else None
 
     out_rows = []
     for r in rows:
@@ -139,6 +147,7 @@ def build_preview(pdf_bytes: bytes, file_name: str | None, user_id: str,
         "file_name":      file_name,
         "user_id":        user_id,
         "ai_suggestions": ai_count,
+        "ai_warning":     ai_warning,
         "rows":           out_rows,
     }
 
@@ -152,12 +161,14 @@ def _already_imported(rows: list[dict], imported: list[dict]) -> set[int]:
     }
 
 
-def _match_subscriptions(rows: list[dict], registered: list[dict], user_id: str) -> dict:
-    """Subscription matching: saved links + name first; AI only for the ones still unmatched."""
+def _match_subscriptions(rows: list[dict], registered: list[dict], user_id: str) -> tuple[dict, str | None]:
+    """Subscription matching: saved links + name first; AI only for the ones still unmatched.
+
+    Returns (matches, AI error message or None)."""
     subs = [s for s in q.get_subscriptions(include_inactive=True)
             if s.get("user_id") in (user_id, None)]
     if not subs:
-        return {}
+        return {}, None
     sub_txns = [t for t in registered if t.get("subscription_id")]
     matches = match_subscriptions(rows, subs, sub_txns)
 
@@ -165,14 +176,14 @@ def _match_subscriptions(rows: list[dict], registered: list[dict], user_id: str)
     unlinked = [s for s in subs
                 if s.get("is_active") and not s.get("statement_match") and s["id"] not in matched_sub_ids]
     if not unlinked:
-        return matches
+        return matches, None
 
     candidates = _merchant_list([r for r in rows if r["index"] not in matches and not r["is_credit"]])
-    ai_links = suggest_subscription_links(
+    ai_links, error = suggest_subscription_links(
         [{"id": s["id"], "name": s["name"], "amount": s["amount"]} for s in unlinked],
         candidates,
     )
-    return match_subscriptions(rows, subs, sub_txns, ai_links) if ai_links else matches
+    return (match_subscriptions(rows, subs, sub_txns, ai_links) if ai_links else matches), error
 
 
 def _merchant_list(rows: list[dict]) -> list[dict]:
@@ -184,8 +195,10 @@ def _merchant_list(rows: list[dict]) -> list[dict]:
     return [{"key": k, "amounts": v} for k, v in merchants.items()]
 
 
-def _suggest(rows: list[dict]) -> tuple[dict[str, dict], int]:
-    """Suggested display name + category per merchant key. Returns (suggestions, #from fresh AI).
+def _suggest(rows: list[dict]) -> tuple[dict[str, dict], int, int, str | None]:
+    """Suggested display name + category per merchant key.
+
+    Returns (suggestions, #answered by the AI, #that needed the AI but got nothing, AI error).
 
     Priority: exact rule (user > AI) → similar USER rule → fresh AI → similar AI rule → default.
     """
@@ -216,9 +229,9 @@ def _suggest(rows: list[dict]) -> tuple[dict[str, dict], int]:
                 weak[key] = match
             need_ai.append(merchant)
 
-    ai = suggest_categories(
+    ai, ai_error = suggest_categories(
         need_ai, categories, [r for r in rules if r.get("source") == "user"]
-    ) if need_ai else {}
+    ) if need_ai else ({}, None)
 
     for merchant in need_ai:
         key = merchant["key"]
@@ -235,7 +248,8 @@ def _suggest(rows: list[dict]) -> tuple[dict[str, dict], int]:
             "subcategory_id": None,
             "source":         "default",
         })
-    return suggestions, len(ai)
+    missing = sum(1 for m in need_ai if m["key"] not in ai)
+    return suggestions, len(ai), missing, ai_error
 
 
 def _txn_summary(txn: dict) -> dict:

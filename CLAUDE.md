@@ -769,7 +769,9 @@ y monto exactos); el usuario solo confirma nombre y categoría.*
   ("COMPRA NACIONAL") nunca generan regla.
 - Suscripciones: el primer match (por nombre o sugerido por Gemini) que el usuario acepta se guarda
   en `subscriptions.statement_match`; desde ahí el match es determinístico, sin IA.
-- La IA es opcional: si falla o no hay API key, la importación funciona igual sin sugerencias.
+- La IA es opcional: si falla o no hay API key, la importación funciona igual sin sugerencias,
+  pero NUNCA en silencio — la vista previa trae `ai_warning` (mensaje legible: API key inválida,
+  cuota agotada, timeout, sin conexión) y el paso Revisar lo muestra en un `Toast` temporal.
 
 **SQL migration requerida en Supabase:** `db/migrations/013_statement_imports.sql`
 (tablas `statement_imports`, `merchant_rules`; columnas `import_id`, `needs_review`,
