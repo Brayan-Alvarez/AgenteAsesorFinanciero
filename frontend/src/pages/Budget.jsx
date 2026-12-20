@@ -23,8 +23,10 @@ import {
   createRecurringExpense, updateRecurringExpense, cancelRecurringExpense, processRecurringExpenses,
   getIncome, upsertIncome, getIncomeHistory, seedIncomeHistory,
   createPrima, updatePrima, deletePrima, processPrimas,
+  errorMessage,
 } from '../api/client.js';
 import { fmt } from '../utils/format.js';
+import { useTutorialTopic } from '../components/tutorial/tutorialContext.js';
 import { computeAutoBudgetExtras } from '../utils/autoBudget.js';
 import Avatar from '../components/Avatar.jsx';
 import CategorySelector from '../components/CategorySelector.jsx';
@@ -712,7 +714,7 @@ function DisbursementForm({ debt, users, onSave, onCancel }) {
       });
     } catch (err) {
       // Surface the backend's explanation instead of failing silently
-      setError(err.response?.data?.detail || err.message || 'No se pudo registrar el retanqueo.');
+      setError(errorMessage(err, 'No se pudo registrar el retanqueo. Inténtalo de nuevo.'));
       setSaving(false);
     }
   };
@@ -777,7 +779,7 @@ function DisbursementForm({ debt, users, onSave, onCancel }) {
 
       {error && (
         <div style={{ marginTop: 12, padding: '8px 12px', borderRadius: 8, fontSize: 12, color: 'var(--red)', background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)' }}>
-          {typeof error === 'string' ? error : JSON.stringify(error)}
+          {error}
         </div>
       )}
 
@@ -1209,7 +1211,7 @@ function SubscriptionForm({ users, categories, onSave, onCancel }) {
         notes:          form.notes.trim() || null,
       });
     } catch (err) {
-      setError(err?.response?.data?.detail ?? err?.message ?? 'Error desconocido');
+      setError(errorMessage(err));
       setSaving(false);
     }
   };
@@ -1351,7 +1353,7 @@ function SubscriptionEditForm({ sub, users, categories, onSave, onCancel }) {
         notes:          form.notes.trim() || null,
       });
     } catch (err) {
-      setError(err?.response?.data?.detail ?? err?.message ?? 'Error desconocido');
+      setError(errorMessage(err));
       setSaving(false);
     }
   };
@@ -1556,7 +1558,7 @@ function RecurringExpenseForm({ users, categories, onSave, onCancel }) {
         notes:          form.notes.trim() || null,
       });
     } catch (err) {
-      setError(err?.response?.data?.detail ?? err?.message ?? 'Error desconocido');
+      setError(errorMessage(err));
       setSaving(false);
     }
   };
@@ -1697,7 +1699,7 @@ function RecurringExpenseEditForm({ item, users, categories, onSave, onCancel })
         notes:          form.notes.trim() || null,
       });
     } catch (err) {
-      setError(err?.response?.data?.detail ?? err?.message ?? 'Error desconocido');
+      setError(errorMessage(err));
       setSaving(false);
     }
   };
@@ -2304,6 +2306,8 @@ export default function Budget() {
   }, [userFilter]);
 
   useEffect(() => { if (tab === 'debts') loadDebts(); }, [tab, loadDebts]);
+  // Each tab has its own first-visit tutorial / help (see data/tutorials.js)
+  useTutorialTopic(tab === 'budget' ? 'presupuesto' : `presupuesto-${tab}`);
 
   // Income: load always (needed for budget-tab alert) and reload on year/month change.
   useEffect(() => {
@@ -2530,7 +2534,7 @@ export default function Budget() {
       addSubcategoryLocal(catId, newSub); // adds only the new sub-row inside its parent
     } catch (err) {
       console.error('Failed to create subcategory:', err);
-      const msg = err?.response?.data?.detail ?? err?.message ?? 'Error desconocido';
+      const msg = errorMessage(err);
       setSubFormError(`No se pudo crear la subcategoría: ${msg}`);
     } finally {
       setSubFormSaving(false);
@@ -2556,7 +2560,7 @@ export default function Budget() {
       await reloadTransactions();
     } catch (err) {
       console.error('Migration failed:', err);
-      const msg = err?.response?.data?.detail ?? err?.message ?? 'Error desconocido';
+      const msg = errorMessage(err);
       setMigrationError(`No se pudo migrar: ${msg}`);
     } finally {
       setMigrationSaving(false);
@@ -2570,8 +2574,8 @@ export default function Budget() {
   };
 
   // ── Debt actions ─────────────────────────────────────────────────────────────
-  const handleCreateDebt    = async (data)           => { try { await createDebt(data); setShowDebtForm(false); await Promise.all([loadDebts(), reloadCategories()]); } catch (err) { console.error(err); alert(`Error al crear la deuda: ${err?.response?.data?.detail ?? err?.message ?? err}`); } };
-  const handleEditDebt      = async (data)           => { try { await updateDebt(editingDebt.id, data); setEditingDebt(null); await loadDebts(); } catch (err) { console.error(err); alert(`Error al guardar: ${err?.response?.data?.detail ?? err?.message ?? err}`); } };
+  const handleCreateDebt    = async (data)           => { try { await createDebt(data); setShowDebtForm(false); await Promise.all([loadDebts(), reloadCategories()]); } catch (err) { console.error(err); alert(`No pudimos crear la deuda. ${errorMessage(err)}`); } };
+  const handleEditDebt      = async (data)           => { try { await updateDebt(editingDebt.id, data); setEditingDebt(null); await loadDebts(); } catch (err) { console.error(err); alert(`No pudimos guardar los cambios de la deuda. ${errorMessage(err)}`); } };
   const handleDeleteDebt    = async (id)             => { if (!confirm('¿Eliminar esta deuda y todos sus abonos?')) return; try { await deleteDebt(id); await loadDebts(); } catch (err) { console.error(err); } };
   const handleAddPayment    = async (debtId, data)   => { try { await addDebtPayment(debtId, data); setPaymentTarget(null); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
   // A retanqueo also creates (or, when deleted, removes) its income transaction → reload both.
@@ -2773,7 +2777,7 @@ export default function Budget() {
       setShowPrimaForm(false);
       setEditingPrima(null);
     } catch (err) {
-      alert(`Error al guardar la prima: ${err?.response?.data?.detail ?? err?.message ?? err}`);
+      alert(`No pudimos guardar la prima. ${errorMessage(err)}`);
     }
   }, [editingPrima, updatePrimaLocal, addPrimaLocal, year, month, reloadTransactions]);
 
@@ -3397,12 +3401,12 @@ export default function Budget() {
                   const { created } = await seedIncomeHistory();
                   if (created > 0) {
                     await reloadTransactions();
-                    alert(`✓ Se crearon ${created} transacciones de ingreso para el historial.`);
+                    alert(`Listo: registramos ${created} ingresos de meses anteriores.`);
                   } else {
-                    alert('El historial ya estaba al día — no se crearon transacciones nuevas.');
+                    alert('Tus ingresos de meses anteriores ya estaban registrados. No hubo nada que agregar.');
                   }
                 } catch (err) {
-                  alert(`Error: ${err?.response?.data?.detail ?? err?.message ?? err}`);
+                  alert(errorMessage(err));
                 } finally {
                   setSeedingIncome(false);
                 }

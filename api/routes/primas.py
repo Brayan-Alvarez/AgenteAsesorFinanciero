@@ -42,7 +42,7 @@ async def create_prima(body: PrimaCreate):
 async def update_prima(prima_id: str, body: PrimaUpdate):
     fields = body.model_dump(exclude_none=True)
     if not fields:
-        raise HTTPException(400, "No fields to update.")
+        raise HTTPException(400, "No hay cambios para guardar.")
     try:
         return q.update_prima(prima_id, **fields)
     except Exception as exc:

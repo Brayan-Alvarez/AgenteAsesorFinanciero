@@ -87,7 +87,7 @@ async def update_debt(debt_id: str, body: DebtUpdate):
     try:
         fields = body.model_dump(exclude_none=True)
         if not fields:
-            raise HTTPException(400, "No fields to update.")
+            raise HTTPException(400, "No hay cambios para guardar.")
         return q.update_debt(debt_id, **fields)
     except HTTPException:
         raise

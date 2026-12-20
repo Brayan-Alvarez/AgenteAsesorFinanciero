@@ -85,7 +85,7 @@ async def get_import(import_id: str) -> dict:
         logger.exception("GET /api/imports/%s failed.", import_id)
         raise HTTPException(500, "Could not load the import.") from exc
     if imp is None:
-        raise HTTPException(404, "Import not found.")
+        raise HTTPException(404, "No encontramos ese extracto. Es posible que se haya eliminado.")
     return imp
 
 

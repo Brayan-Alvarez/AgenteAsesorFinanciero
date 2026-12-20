@@ -58,7 +58,7 @@ async def process_subscriptions(
 async def update_subscription_route(subscription_id: str, body: SubscriptionUpdate) -> dict:
     fields = {k: v for k, v in body.model_dump().items() if v is not None}
     if not fields:
-        raise HTTPException(status_code=400, detail="No fields to update")
+        raise HTTPException(status_code=400, detail="No hay cambios para guardar.")
     return queries.update_subscription(subscription_id, **fields)
 
 

@@ -42,7 +42,7 @@ async def update_category(category_id: str, body: CategoryUpdate):
     try:
         fields = body.model_dump(exclude_none=True)
         if not fields:
-            raise HTTPException(400, "No fields to update.")
+            raise HTTPException(400, "No hay cambios para guardar.")
         return q.update_category(category_id, **fields)
     except HTTPException:
         raise

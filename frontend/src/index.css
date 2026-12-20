@@ -811,6 +811,36 @@ td.amt, th.amt { text-align: right; }
 }
 .chat-chip:hover { background: rgba(129, 140, 248, 0.2); }
 
+/* ── Tutorials + help button ── */
+.help-fab {
+  position: fixed; right: 22px; bottom: 22px; z-index: 40;
+  width: 38px; height: 38px; border-radius: 50%;
+  display: grid; place-items: center; padding: 0;
+  background: var(--surface); color: var(--text-dim);
+  border: 1px solid var(--border); opacity: 0.75;
+  box-shadow: 0 6px 20px -8px rgba(0, 0, 0, 0.5);
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.help-fab:hover, .help-fab:focus-visible { opacity: 1; color: var(--primary); border-color: rgba(129, 140, 248, 0.5); }
+.tutorial {
+  width: 100%; max-width: 420px; text-align: center;
+  background: var(--surface); border: 1px solid var(--border-2); border-radius: 20px;
+  padding: 18px 22px 22px; box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
+  animation: toast-in 0.2s ease-out;
+}
+.tutorial-top { display: flex; align-items: center; justify-content: space-between; }
+.tutorial-eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--primary); }
+.tutorial-icon {
+  width: 72px; height: 72px; margin: 14px auto 12px; border-radius: 22px;
+  display: grid; place-items: center; font-size: 34px; background: var(--primary-soft);
+}
+.tutorial-title { font-size: 19px; font-weight: 600; margin: 0 0 8px; letter-spacing: -0.01em; }
+.tutorial-body { font-size: 14px; color: var(--text-dim); line-height: 1.6; margin: 0 auto; max-width: 340px; min-height: 66px; }
+.tutorial-dots { display: flex; justify-content: center; gap: 6px; margin: 18px 0; }
+.tutorial-dots button { width: 7px; height: 7px; border-radius: 99px; border: none; padding: 0; background: var(--border-2); transition: all 0.15s ease; }
+.tutorial-dots button.on { width: 20px; background: var(--primary); }
+.tutorial-actions { display: flex; justify-content: space-between; gap: 10px; }
+
 /* ── Scrollbars ── */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -828,6 +858,7 @@ td.amt, th.amt { text-align: right; }
   .col-8, .col-6, .col-4 { grid-column: span 1; }
   .topbar { flex-wrap: wrap; gap: 14px; }
   .toast { top: 12px; right: 16px; }
+  .help-fab { right: 14px; bottom: calc(84px + env(safe-area-inset-bottom)); width: 34px; height: 34px; }
   .donut-layout { grid-template-columns: 1fr; justify-items: center; }
   .donut-layout .legend { width: 100%; }
   .hero-value { font-size: 30px; }

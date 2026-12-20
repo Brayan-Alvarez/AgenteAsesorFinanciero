@@ -62,7 +62,7 @@ async def process_recurring_expenses(
 async def update_recurring_expense_route(recurring_expense_id: str, body: RecurringExpenseUpdate) -> dict:
     fields = {k: v for k, v in body.model_dump().items() if v is not None}
     if not fields:
-        raise HTTPException(status_code=400, detail="No fields to update")
+        raise HTTPException(status_code=400, detail="No hay cambios para guardar.")
     return queries.update_recurring_expense(recurring_expense_id, **fields)
 
 

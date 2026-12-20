@@ -30,8 +30,7 @@ export default function Imports() {
       .then(setImports)
       .catch(err => {
         console.error('Failed to load imports:', err);
-        setError('No pudimos cargar los extractos. Si es la primera vez, revisa que la migración '
-          + '013_statement_imports.sql se haya ejecutado en Supabase.');
+        setError('No pudimos cargar tus extractos en este momento. Recarga la página o inténtalo de nuevo en unos minutos.');
         setImports([]);
       });
   }, []);

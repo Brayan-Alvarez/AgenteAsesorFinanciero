@@ -50,7 +50,7 @@ async def update_transaction(transaction_id: str, body: TransactionUpdate):
     try:
         fields = body.model_dump(exclude_none=True)
         if not fields:
-            raise HTTPException(400, "No fields to update.")
+            raise HTTPException(400, "No hay cambios para guardar.")
         updated = q.update_transaction(transaction_id, **fields)
         # Editing an imported transaction from the generic form counts as
         # reviewing it: clears "por categorizar" and learns the merchant rule.

@@ -34,7 +34,9 @@ import {
 import { AppProvider, useAppContext } from './context/AppContext.jsx';
 import AuthProvider from './context/AuthProvider.jsx';
 import { useAuth } from './context/authContext.js';
+import { errorMessage } from './api/client.js';
 import AccountMenu from './components/AccountMenu.jsx';
+import TutorialHost from './components/tutorial/TutorialHost.jsx';
 import Avatar from './components/Avatar.jsx';
 import Modal from './components/Modal.jsx';
 import TxnForm from './components/TxnForm.jsx';
@@ -231,26 +233,31 @@ function BottomNav({ onNewTxn }) {
 function AppShell() {
   const { addTransaction, updateTransaction, deleteTransaction } = useAppContext();
   const [modal, setModal] = useState({ open: false, data: null });
+  const [modalError, setModalError] = useState(null);   // shown inside the form when saving fails
 
-  const openModal  = (txn = null) => setModal({ open: true, data: txn });
+  const openModal  = (txn = null) => { setModalError(null); setModal({ open: true, data: txn }); };
   const closeModal = ()           => setModal({ open: false, data: null });
 
   const saveTxn = async (data) => {
+    setModalError(null);
     try {
       if (data.id) await updateTransaction(data.id, data);
       else await addTransaction(data);
       closeModal();
     } catch (err) {
       console.error('Failed to save transaction:', err);
+      setModalError(errorMessage(err, 'No pudimos guardar la transacción. Revisa tu conexión e inténtalo de nuevo.'));
     }
   };
 
   const deleteTxn = async () => {
+    setModalError(null);
     try {
       await deleteTransaction(modal.data.id);
       closeModal();
     } catch (err) {
       console.error('Failed to delete transaction:', err);
+      setModalError(errorMessage(err, 'No pudimos eliminar la transacción. Inténtalo de nuevo.'));
     }
   };
 
@@ -269,6 +276,7 @@ function AppShell() {
 
         <PasswordBanner />
 
+        <TutorialHost>
         <Routes>
           <Route path="/"                element={<Dashboard       openTxnForm={openModal} />} />
           <Route path="/transacciones"   element={<Transactions    openTxnForm={openModal} />} />
@@ -281,6 +289,7 @@ function AppShell() {
           <Route path="/grupo"           element={<Group />} />
           <Route path="/cuenta"          element={<Account />} />
         </Routes>
+        </TutorialHost>
       </main>
 
       <BottomNav onNewTxn={() => openModal()} />
@@ -290,6 +299,7 @@ function AppShell() {
         onClose={closeModal}
         title={modal.data?.id ? 'Editar transacción' : 'Nueva transacción'}
       >
+        {modalError && <div className="callout error" style={{ marginBottom: 14 }}>{modalError}</div>}
         <TxnForm
           initial={modal.data}
           onSave={saveTxn}
