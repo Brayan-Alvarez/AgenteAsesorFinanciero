@@ -42,24 +42,25 @@ _MONTHS = {
     "NOV": 11, "DIC": 12, "DEC": 12,
 }
 
-# One movement row. The tail after the installments column is captured as a
+# One movement row. "\s*" around "de" tolerates PDFs whose text comes out with
+# glued words ("1de1") — see extract_pdf_text() for the main fix. The tail after the installments column is captured as a
 # whole and split later — only the transaction number (2nd to last token) is used.
 _ROW_RE = re.compile(
     r"^(?P<date>\d{2}[A-Za-z]{3}\d{4})\s+"
     r"(?P<desc>\S.*?)\s+"
     r"(?P<amount>-?\$\s?-?[\d.,]+-?)\s+"
-    r"(?P<inst>\d+\s+de\s+\d+)"
+    r"(?P<inst>\d+\s*de\s*\d+)"
     r"(?P<rest>(?:\s+\S+)*)\s*$"
 )
 
 # Split layout: a head line (date + description, no money) and a tail line
 # (money columns) that together form one movement.
 _HEAD_RE = re.compile(r"^\d{2}[A-Za-z]{3}\d{4}\s+[^$\s].*$")
-_TAIL_RE = re.compile(r"^-?\$\s?-?[\d.,]+-?\s+\d+\s+de\s+\d+(?:\s+\S+)*$")
+_TAIL_RE = re.compile(r"^-?\$\s?-?[\d.,]+-?\s+\d+\s*de\s*\d+(?:\s+\S+)*$")
 
 # Second line with the original amount of a foreign/online purchase,
 # e.g. "5.00 US DOLLAR" or "198,757.00 PESO COLOMBIANO".
-_CURRENCY_LINE_RE = re.compile(r"^[\d.,]+\s+[A-Z][A-Z ]+$")
+_CURRENCY_LINE_RE = re.compile(r"^[\d.,]+\s*[A-Z][A-Z ]+$")
 
 _PERIOD_RE = re.compile(
     r"(\d{2})/([A-Za-z]{3})/(\d{4})\s*-\s*(\d{2})/([A-Za-z]{3})/(\d{4})"

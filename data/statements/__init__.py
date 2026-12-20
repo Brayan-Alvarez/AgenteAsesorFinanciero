@@ -42,6 +42,9 @@ __all__ = [
     "InvalidStatementError",
 ]
 
+# Gap between letters (as a fraction of font size) that counts as a space — see extract_pdf_text
+_X_TOLERANCE_RATIO = 0.15
+
 # Order matters only if two formats could ever match the same text.
 _PARSERS = [davivienda]
 
@@ -67,10 +70,18 @@ def parse_statement_text(text: str) -> ParsedStatement:
 
 
 def extract_pdf_text(pdf_bytes: bytes, password: str | None = None) -> str:
-    """All pages' text joined with newlines. The file is only read in memory."""
+    """All pages' text joined with newlines. The file is only read in memory.
+
+    Why x_tolerance_ratio: pdfplumber decides where a space goes by the gap between
+    letters. With its default (3pt) Davivienda's tightly-spaced font comes out glued
+    together — "1de1", "DisneyPlus" — and no movement matches. A ratio of the font
+    size (15%) keeps real spaces and scales with any font size.
+    """
     try:
         with pdfplumber.open(io.BytesIO(pdf_bytes), password=password or "") as pdf:
-            return "\n".join(page.extract_text() or "" for page in pdf.pages)
+            return "\n".join(
+                page.extract_text(x_tolerance_ratio=_X_TOLERANCE_RATIO) or "" for page in pdf.pages
+            )
     except PdfminerException as exc:
         # pdfplumber wraps pdfminer errors; unwrap to tell "password" from "corrupt"
         inner = exc.args[0] if exc.args else None

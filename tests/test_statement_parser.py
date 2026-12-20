@@ -163,3 +163,16 @@ def test_split_layout_rows_are_joined_with_their_currency_note(statement) -> Non
 def test_all_movements_of_the_sample_are_found(statement) -> None:
     # 11 movements; the 2 card payments are excluded
     assert len(statement.rows) == 11
+
+
+def test_glued_installments_column_still_parses() -> None:
+    # Some PDFs lose spaces when converted to text: "1de1" instead of "1 de 1"
+    text = """Banco Davivienda S.A.
+Detalle de movimientos del mes
+07Nov2026 Zip Alitas $65,000 1de1 $0 $65,000 $0 28 0002227 28.32
+04Nov2026 APPLE.COM/BILL $10,098 1de1 $0 $10,098 $0 4 0001202 28.32
+9,900.00PESO COLOMBIANO
+"""
+    rows = parse_statement_text(text).rows
+    assert [r.amount for r in rows] == [65_000, 10_098]
+    assert rows[1].notes == "Valor original: 9,900.00PESO COLOMBIANO"
