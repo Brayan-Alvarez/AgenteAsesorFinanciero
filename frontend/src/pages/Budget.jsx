@@ -1047,7 +1047,7 @@ function DebtForm({ initial, users, onSave, onCancel }) {
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
         <div className="field">
           <label className="field-label">Propietario</label>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {users.map(u => (
               <button key={u.id} type="button" className="btn"
                 style={{ flex: 1, justifyContent: 'center', borderColor: form.user_id === u.id ? u.color : 'var(--border)', background: form.user_id === u.id ? 'var(--surface-2)' : 'var(--bg-2)' }}
@@ -1055,7 +1055,19 @@ function DebtForm({ initial, users, onSave, onCancel }) {
                 <Avatar user={u} /> {u.name}
               </button>
             ))}
+            {/* Shared debt: visible to every member of the group */}
+            <button type="button" className="btn"
+              style={{ flex: 1, justifyContent: 'center', borderColor: !form.user_id ? 'var(--primary)' : 'var(--border)', background: !form.user_id ? 'var(--surface-2)' : 'var(--bg-2)', fontSize: 13 }}
+              onClick={() => set('user_id', '')}>
+              Todo el grupo
+            </button>
           </div>
+          {!form.user_id && (
+            <div className="field-hint">
+              Todos los miembros del grupo verán esta deuda.
+              {form.auto_pay && ' Las cuotas automáticas no se suman a los gastos de nadie: registra los abonos a nombre de quien pague.'}
+            </div>
+          )}
         </div>
         <div className="field">
           <label className="field-label">Fecha vencimiento <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(opcional)</span></label>
@@ -1253,7 +1265,7 @@ function SubscriptionForm({ users, categories, onSave, onCancel }) {
             <button type="button" className="btn"
               style={{ flex: 1, justifyContent: 'center', borderColor: !form.user_id ? 'var(--primary)' : 'var(--border)', background: !form.user_id ? 'var(--surface-2)' : 'var(--bg-2)', fontSize: 13 }}
               onClick={() => set('user_id', '')}>
-              Pareja
+              Todo el grupo
             </button>
             {users.map(u => (
               <button key={u.id} type="button" className="btn"
@@ -1403,7 +1415,7 @@ function SubscriptionEditForm({ sub, users, categories, onSave, onCancel }) {
                 borderColor: !form.user_id ? 'var(--primary)' : 'var(--border)',
                 background:  !form.user_id ? 'var(--surface-2)' : 'var(--bg-2)' }}
               onClick={() => set('user_id', '')}>
-              Pareja
+              Todo el grupo
             </button>
             {users.map(u => (
               <button key={u.id} type="button" className="btn"
@@ -1482,7 +1494,7 @@ function SubscriptionCard({ sub, users, categories, onEdit, onCancel }) {
               <span>Día {sub.billing_day} de cada mes</span>
               {user
                 ? <span style={{ color: user.color, display: 'flex', alignItems: 'center', gap: 4 }}><Avatar user={user} />{user.name}</span>
-                : <span>Pareja</span>}
+                : <span>Todo el grupo</span>}
               {cat && (
                 <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <span>{cat.icon}</span>
@@ -1602,7 +1614,7 @@ function RecurringExpenseForm({ users, categories, onSave, onCancel }) {
             <button type="button" className="btn"
               style={{ flex: 1, justifyContent: 'center', borderColor: !form.user_id ? 'var(--primary)' : 'var(--border)', background: !form.user_id ? 'var(--surface-2)' : 'var(--bg-2)', fontSize: 13 }}
               onClick={() => set('user_id', '')}>
-              Pareja
+              Todo el grupo
             </button>
             {users.map(u => (
               <button key={u.id} type="button" className="btn"
@@ -1743,7 +1755,7 @@ function RecurringExpenseEditForm({ item, users, categories, onSave, onCancel })
                 borderColor: !form.user_id ? 'var(--primary)' : 'var(--border)',
                 background:  !form.user_id ? 'var(--surface-2)' : 'var(--bg-2)' }}
               onClick={() => set('user_id', '')}>
-              Pareja
+              Todo el grupo
             </button>
             {users.map(u => (
               <button key={u.id} type="button" className="btn"
@@ -1821,7 +1833,7 @@ function RecurringExpenseCard({ item, users, categories, onEdit, onCancel }) {
               <span>Sin fecha fija · se marca como pagado</span>
               {user
                 ? <span style={{ color: user.color, display: 'flex', alignItems: 'center', gap: 4 }}><Avatar user={user} />{user.name}</span>
-                : <span>Pareja</span>}
+                : <span>Todo el grupo</span>}
               {cat && (
                 <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                   <span>{cat.icon}</span>
@@ -2389,7 +2401,7 @@ export default function Budget() {
   );
 
   // Per-user totals — same filter: only "Suscripciones" category subs.
-  // Subs with no owner (user_id = null / "Pareja") appear in every individual
+  // Subs with no owner (user_id = null / "Todo el grupo") appear in every individual
   // user's budget — they're shared costs so each person sees them.
   const subscriptionsByUser = useMemo(() => {
     const map = {};
