@@ -20,7 +20,7 @@ import {
 
 import { useAppContext } from '../../context/AppContext.jsx';
 import { commitImport, getImports } from '../../api/client.js';
-import { fmt } from '../../pages/Dashboard.jsx';
+import { fmt } from '../../utils/format.js';
 import { categoryInfo, fmtDay, fmtRange, monthsInRange } from '../../utils/importFormat.js';
 import Avatar from '../Avatar.jsx';
 import Toast from '../Toast.jsx';

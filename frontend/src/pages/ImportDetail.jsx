@@ -17,7 +17,7 @@ import { ArrowLeft, Brain, CircleCheck, LoaderCircle, Trash2 } from 'lucide-reac
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { deleteImport, getImport, reviewImportedTransactions } from '../api/client.js';
-import { fmt } from './Dashboard.jsx';
+import { fmt } from '../utils/format.js';
 import { fmtDayYear, fmtRange, merchantGroupKey } from '../utils/importFormat.js';
 import Avatar from '../components/Avatar.jsx';
 import Modal from '../components/Modal.jsx';

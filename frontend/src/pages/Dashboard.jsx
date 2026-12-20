@@ -1,543 +1,598 @@
 /**
- * Dashboard.jsx — Resumen mensual con KPIs, presupuesto, gráficas y recomendaciones IA.
+ * Dashboard.jsx — Inicio: how your money has been, how it is, and where it's going.
  *
- * Datos:
- *   - KPIs, donut, tendencia, últimas transacciones → AppContext (Supabase transactions)
- *   - Categorías vs presupuesto, budget total → /api/summary/budget (Supabase)
+ *   Primeros pasos  checklist for new accounts (GettingStarted)
+ *   Presente        this month: what's left, the KPIs, alerts, where the money went
+ *   Pasado          last 6 months: income vs expenses, averages, categories that changed
+ *   Futuro          "si sigues así": month-end projection, savings in 6/12 months,
+ *                   when each debt will be paid off
+ *
+ * Data: transactions/subscriptions/debts from AppContext (already limited by the
+ * backend to what this person can see) + /api/summary/budget for manual budgets.
+ * The calculations live in utils/insights.js; the budget totals use the same
+ * utils/autoBudget.js as the Presupuesto page so both always show the same numbers.
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, PiggyBank, Plus, Sparkles, TrendingUp } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertTriangle, ArrowDown, ArrowRight, ArrowUp, CalendarClock, CircleCheck, Clock, Plus, Tag, TrendingDown, TrendingUp,
+} from 'lucide-react';
 
 import { useAppContext } from '../context/AppContext.jsx';
+import { useAuth } from '../context/authContext.js';
 import { filterTxns } from '../data/seed.js';
 import { getBudgetSummary } from '../api/client.js';
 import { computeAutoBudgetExtras, extraForCategory } from '../utils/autoBudget.js';
-import Avatar from '../components/Avatar.jsx';
+import { fmt } from '../utils/format.js';
+import {
+  categoryShifts, debtPayoff, lastMonths, monthTotals, projectMonthEnd, shiftMonth,
+} from '../utils/insights.js';
 import DonutChart from '../components/DonutChart.jsx';
+import GettingStarted from '../components/GettingStarted.jsx';
+import IncomeExpenseChart from '../components/IncomeExpenseChart.jsx';
 import MonthNav from '../components/MonthNav.jsx';
-import TrendBarChart from '../components/TrendBarChart.jsx';
 import UserToggle from '../components/UserToggle.jsx';
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-export function fmt(n, { compact = false, sign = false } = {}) {
-  if (n == null || isNaN(n)) return '$0';
-  const abs = Math.abs(n);
-  let s;
-  if (compact && abs >= 1_000_000) s = `$${(n / 1_000_000).toFixed(1)}M`;
-  else if (compact && abs >= 1_000) s = `$${Math.round(n / 1_000)}k`;
-  else s = '$' + Math.round(n).toLocaleString('es-CO');
-  if (sign && n > 0) s = '+' + s;
-  return s;
-}
 
 const MONTHS_SHORT = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
 const MONTHS_LONG  = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+const monthYear = (date) => `${MONTHS_LONG[date.getMonth()].toLowerCase()} de ${date.getFullYear()}`;
 
-// ---------------------------------------------------------------------------
-// Dashboard
-// ---------------------------------------------------------------------------
+// "Ingresos" tracks income (never an expense budget); "Suscripciones" gets its
+// budget from the subscriptions themselves (autoBudget) — both excluded here.
+const EXCLUDED_FROM_BUDGET = new Set(['Ingresos', 'Suscripciones']);
 
 export default function Dashboard({ openTxnForm }) {
   const {
     transactions, categories, subscriptions, recurringExpenses, debts,
-    userFilter, setUserFilter, getUser, isLoadingTxns,
+    users, userFilter, setUserFilter, isLoadingTxns,
   } = useAppContext();
+  const { me } = useAuth();
+  const navigate = useNavigate();
 
   const now = new Date();
   const [year,  setYear]  = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
+  const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1;
 
-  // Budget summary from Supabase: [{ name, planned, actual, remaining, pct_used, color, icon }]
-  const [budgetSummary,    setBudgetSummary]    = useState([]);
-  const [isLoadingBudget,  setIsLoadingBudget]  = useState(false);
-
+  // ── Manual budget rows (planned per category) ──────────────────────────────
+  const [budgetSummary, setBudgetSummary] = useState([]);
   useEffect(() => {
-    async function fetchBudget() {
-      setIsLoadingBudget(true);
-      try {
-        const userId = userFilter !== 'all' ? userFilter : null;
-        const res    = await getBudgetSummary(year, month, userId);
-        setBudgetSummary(res.categories || []);
-      } catch (err) {
-        console.error('Failed to fetch budget summary:', err);
-        setBudgetSummary([]);
-      } finally {
-        setIsLoadingBudget(false);
-      }
-    }
-    fetchBudget();
+    getBudgetSummary(year, month, userFilter !== 'all' ? userFilter : null)
+      .then(res => setBudgetSummary(res.categories || []))
+      .catch(err => { console.error('Failed to load budget summary:', err); setBudgetSummary([]); });
   }, [year, month, userFilter]);
 
-  // Helper: look up category by ID from AppContext
-  const getCatById = (id) =>
-    categories.find(c => c.id === id) ?? { name: '?', icon: '📦', color: '#94a3b8' };
-
-  // ── Current month transactions ─────────────────────────────────────────────
-  const txnsMonth = useMemo(
-    () => filterTxns(transactions, userFilter, year, month),
-    [transactions, userFilter, year, month],
+  // ── This month ─────────────────────────────────────────────────────────────
+  const current = useMemo(
+    () => monthTotals(transactions, userFilter, year, month, categories),
+    [transactions, userFilter, year, month, categories],
   );
-
-  const incomeTotal  = txnsMonth.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
-  const expenseTotal = txnsMonth.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
-  // Savings = expense transactions in the "Ahorro" category (transfers to savings account)
-  const savings      = txnsMonth.filter(t => t.type === 'expense' && t.category === 'Ahorro').reduce((s, t) => s + t.amount, 0);
-  const balance      = incomeTotal - expenseTotal;
-
-  // "Gastos fijos" = subscriptions, debt installments and "gastos fijos" templates —
-  // money that's owed no matter what, already counted from day 1 of the month
-  // (see db/queries.py process_pending_*). "Gastos variables" is everything else:
-  // regular category spending that fills up against a per-category max as the
-  // month goes on. Splitting these two apart is what makes "cuánto me queda"
-  // actually mean something — fijos never changes mid-month, so the real
-  // wiggle room is always just budgetVariable - expenseVariable.
-  const expenseFixed    = txnsMonth
-    .filter(t => t.type === 'expense' && (t.subscriptionId || t.debtId || t.recurringExpenseId))
-    .reduce((s, t) => s + t.amount, 0);
-  const expenseVariable = expenseTotal - expenseFixed;
-
-  // ── Budget totals from Supabase summary ────────────────────────────────────
-  // /api/summary/budget only returns manually-set budget rows, so we add the
-  // auto-budget contributions on top: subscriptions, "gastos fijos" and
-  // auto-pay debt installments. This mirrors Budget.jsx's totalBudget EXACTLY
-  // (via the shared autoBudget.js util) — they used to be computed separately
-  // here, which is why this total was consistently ~4M COP short: this page
-  // was missing auto-pay debt installments entirely, plus any subscription or
-  // "gasto fijo" billed to a category other than "Suscripciones".
-  const subsCatId = useMemo(
-    () => categories.find(c => c.name === 'Suscripciones')?.id,
-    [categories],
+  const prevRef  = shiftMonth(year, month, -1);
+  const previous = useMemo(
+    () => monthTotals(transactions, userFilter, prevRef.year, prevRef.month, categories),
+    [transactions, userFilter, prevRef.year, prevRef.month, categories],
   );
-  const autoBudgetExtras = useMemo(() => computeAutoBudgetExtras({
+  const expenseDelta = previous.expense > 0 ? (current.expense - previous.expense) / previous.expense : null;
+
+  const subsCatId = useMemo(() => categories.find(c => c.name === 'Suscripciones')?.id, [categories]);
+  const autoBudget = useMemo(() => computeAutoBudgetExtras({
     subscriptions, recurringExpenses, debts, categories,
     userFilter, year, month, subsCategoryId: subsCatId,
   }), [subscriptions, recurringExpenses, debts, categories, userFilter, year, month, subsCatId]);
-  // Exclude "Ingresos" (income tracking — never an expense budget) and
-  // "Suscripciones" (its budget comes entirely from autoBudgetExtras.subsAmountForView,
-  // to avoid double-counting any stale manual budget rows for that category).
-  const EXCLUDED_FROM_BUDGET = useMemo(
-    () => new Set(['Ingresos', 'Suscripciones']),
-    [],
-  );
-  // budgetVariable = the manually-set category caps only (what Budget.jsx calls
-  // "gastos variables"). budgetFixed = subs + gastos fijos + debt installments —
-  // this is what's "owed no matter what" this month, same number as expenseFixed
-  // above (barring an unplanned extra debt abono, which still counts as fixed).
+
   const budgetVariable = budgetSummary
     .filter(c => !EXCLUDED_FROM_BUDGET.has(c.name))
     .reduce((s, c) => s + (c.planned || 0), 0);
-  const budgetFixed = autoBudgetExtras.totalExtra;
+  const budgetFixed = autoBudget.totalExtra;
   const budgetTotal = budgetVariable + budgetFixed;
-  const budgetPct   = budgetTotal > 0 ? (expenseTotal / budgetTotal) * 100 : 0;
-  const fixedPct    = budgetFixed    > 0 ? (expenseFixed    / budgetFixed)    * 100 : 0;
-  const variablePct = budgetVariable > 0 ? (expenseVariable / budgetVariable) * 100 : 0;
+  const hasBudget   = budgetTotal > 0;
+
   const daysInMonth = new Date(year, month, 0).getDate();
-  const today       = (now.getMonth() + 1 === month && now.getFullYear() === year) ? now.getDate() : daysInMonth;
-  const daysLeft    = daysInMonth - today;
+  const today       = isCurrentMonth ? now.getDate() : daysInMonth;
+  const daysLeft    = Math.max(daysInMonth - today, 0);
 
-  // ── Previous month delta ───────────────────────────────────────────────────
-  const prevMonth = month === 1 ? 12 : month - 1;
-  const prevYear  = month === 1 ? year - 1 : year;
-  const prevTxns  = useMemo(
-    () => filterTxns(transactions, userFilter, prevYear, prevMonth),
-    [transactions, userFilter, prevYear, prevMonth],
-  );
-  const prevExpense  = prevTxns.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
-  const expenseDelta = prevExpense > 0 ? ((expenseTotal - prevExpense) / prevExpense) * 100 : 0;
+  const catVsBudget = useMemo(() => budgetSummary
+    .filter(c => !EXCLUDED_FROM_BUDGET.has(c.name))
+    .map(c => {
+      const catId = categories.find(cat => cat.name === c.name)?.id;
+      const planned = (c.planned || 0) + (catId ? extraForCategory(autoBudget, catId) : 0);
+      return { ...c, planned, pct: planned > 0 ? c.actual / planned : 0 };
+    })
+    .filter(c => c.planned > 0 || c.actual > 0)
+    .sort((a, b) => b.pct - a.pct), [budgetSummary, categories, autoBudget]);
 
-  // ── Spend by category (donut) ──────────────────────────────────────────────
   const spendByCat = useMemo(() => {
     const map = {};
-    txnsMonth.filter(t => t.type === 'expense').forEach(t => {
-      if (!map[t.categoryId]) {
-        const cat = getCatById(t.categoryId);
-        map[t.categoryId] = { value: 0, color: cat.color, label: cat.name, icon: cat.icon };
-      }
+    filterTxns(transactions, userFilter, year, month).filter(t => t.type === 'expense').forEach(t => {
+      const cat = categories.find(c => c.id === t.categoryId) ?? { name: 'Otra', color: '#94a3b8' };
+      map[t.categoryId] ??= { value: 0, color: cat.color, label: cat.name };
       map[t.categoryId].value += t.amount;
     });
-    return Object.values(map).sort((a, b) => b.value - a.value);
-  }, [txnsMonth, categories]);
+    const sorted = Object.values(map).sort((a, b) => b.value - a.value);
+    const top = sorted.slice(0, 6);
+    const rest = sorted.slice(6).reduce((s, c) => s + c.value, 0);
+    return rest > 0 ? [...top, { value: rest, color: '#3b3b5b', label: 'Otras' }] : top;
+  }, [transactions, userFilter, year, month, categories]);
 
-  const donutData = spendByCat.slice(0, 6).map(c => ({ value: c.value, color: c.color, label: c.label }));
-  if (spendByCat.length > 6) {
-    const rest = spendByCat.slice(6).reduce((s, c) => s + c.value, 0);
-    donutData.push({ value: rest, color: '#3b3b5b', label: 'Otros' });
-  }
+  // ── Past: the 6 months up to the selected one ─────────────────────────────
+  const history = useMemo(
+    () => lastMonths(transactions, userFilter, year, month, 6, categories),
+    [transactions, userFilter, year, month, categories],
+  );
+  // "Complete" months = before the current one, and with some activity
+  const completeMonths = history.slice(0, isCurrentMonth ? -1 : undefined).filter(m => m.count > 0);
+  const shifts = useMemo(
+    () => categoryShifts(transactions, userFilter, year, month, categories).slice(0, 4),
+    [transactions, userFilter, year, month, categories],
+  );
 
-  // ── 6-month trend (from AppContext transactions) ───────────────────────────
-  const barData = useMemo(() => {
-    return Array.from({ length: 6 }, (_, i) => {
-      let m = month - (5 - i);
-      let y = year;
-      while (m <= 0) { m += 12; y--; }
-      const t       = filterTxns(transactions, userFilter, y, m);
-      const expense = t.filter(x => x.type === 'expense').reduce((s, x) => s + x.amount, 0);
-      const sav     = t.filter(x => x.type === 'expense' && x.category === 'Ahorro').reduce((s, x) => s + x.amount, 0);
-      return {
-        label: MONTHS_SHORT[m - 1],
-        segments: [
-          { value: expense, color: '#6366f1', label: 'Gastos' },
-          { value: sav,     color: '#34d399', label: 'Ahorro' },
-        ],
-      };
-    });
-  }, [transactions, userFilter, year, month]);
-
-  const barMax = Math.max(...barData.map(d => d.segments.reduce((s, x) => s + x.value, 0))) * 1.1 || 1;
-
-  // ── Categories vs budget (from Supabase summary) ───────────────────────────
-  // Each row's "planned" adds the same per-category auto-budget extras (custom
-  // subs, gastos fijos, debt installments) used in budgetTotal above, so the
-  // per-category bars and the general bar always agree with each other.
-  const catVsBudget = useMemo(() => {
-    return budgetSummary
-      .filter(c => !EXCLUDED_FROM_BUDGET.has(c.name))
-      .map(c => {
-        const catId = categories.find(cat => cat.name === c.name)?.id;
-        const extra = catId ? extraForCategory(autoBudgetExtras, catId) : 0;
-        const planned = (c.planned || 0) + extra;
-        return {
-          ...c,
-          planned,
-          remaining: planned - c.actual,
-          pct_used: planned > 0 ? Math.round((c.actual / planned) * 1000) / 10 : 0,
-        };
-      })
-      .filter(c => c.planned > 0 || c.actual > 0)
-      .sort((a, b) => b.pct_used - a.pct_used);
-  }, [budgetSummary, EXCLUDED_FROM_BUDGET, categories, autoBudgetExtras]);
-
-  // ── AI insights (deterministic rules) ─────────────────────────────────────
-  const aiInsights = useMemo(() => {
-    const out = [];
-    catVsBudget.forEach(c => {
-      if (c.pct_used > 100 && c.planned > 0 && out.length < 2) {
-        out.push({
-          type: 'warn',
-          icon: <AlertTriangle size={16} />,
-          title: `Gasto excesivo en ${c.name}`,
-          body: `Llevas ${fmt(c.actual, { compact: true })} de ${fmt(c.planned, { compact: true })} presupuestados (${Math.round(c.pct_used)}%). Considera frenar este rubro.`,
-        });
-      }
-    });
-    // expenseFixed (subs, debt installments, "gastos fijos") is booked in full
-    // as soon as the month starts, so projecting it linearly by day would
-    // wildly overstate the month-end estimate early on. Only expenseVariable —
-    // the day-by-day spending — gets extrapolated; the fixed total is already
-    // a known, final number for the month.
-    const projected = expenseFixed + (expenseVariable / Math.max(today, 1)) * daysInMonth;
-    if (projected > budgetTotal && budgetTotal > 0) {
-      out.push({
-        type: 'proj',
-        icon: <TrendingUp size={16} />,
-        title: 'Proyección del mes',
-        body: `Al ritmo actual cerrarás en ${fmt(projected, { compact: true })}, ${fmt(projected - budgetTotal, { compact: true })} por encima del presupuesto.`,
-      });
-    }
-    if (Math.abs(expenseDelta) > 10) {
-      out.push({
-        type: expenseDelta > 0 ? 'warn' : 'up',
-        icon: expenseDelta > 0 ? <ArrowUp size={16} /> : <ArrowDown size={16} />,
-        title: `${expenseDelta > 0 ? 'Aumento' : 'Reducción'} vs ${MONTHS_LONG[prevMonth - 1]}`,
-        body: `Tus gastos ${expenseDelta > 0 ? 'subieron' : 'bajaron'} ${Math.abs(expenseDelta).toFixed(0)}% comparado con el mes pasado (${fmt(prevExpense, { compact: true })}).`,
-      });
-    }
-    if (spendByCat[0]) {
-      out.push({
-        type: 'tip',
-        icon: <PiggyBank size={16} />,
-        title: 'Sugerencia de ahorro',
-        body: `Tu mayor gasto es ${spendByCat[0].label} (${fmt(spendByCat[0].value, { compact: true })}). Reducir 15% aquí liberaría ${fmt(spendByCat[0].value * 0.15, { compact: true })}.`,
-      });
-    }
-    return out.slice(0, 4);
-  }, [catVsBudget, budgetTotal, expenseFixed, expenseVariable, expenseDelta, prevExpense, prevMonth, spendByCat, today, daysInMonth]);
-
-  const recent = txnsMonth.slice(0, 6);
+  // ── Future ─────────────────────────────────────────────────────────────────
+  const projectedExpense = projectMonthEnd(current, today, daysInMonth);
+  const recent3 = completeMonths.slice(-3);
+  // Monthly net with own income (borrowed money isn't recurring)
+  const avgNet = recent3.length ? recent3.reduce((s, m) => s + m.ownIncome + m.savingsTransfers - m.expense, 0) / recent3.length : null;
+  const visibleDebts = debts.filter(d => d.status === 'active' && (userFilter === 'all' || !d.user_id || d.user_id === userFilter));
 
   if (isLoadingTxns) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '60vh', color: 'var(--text-dim)', flexDirection: 'column', gap: 16 }}>
-        <div style={{ width: 32, height: 32, borderRadius: '50%', border: '3px solid var(--border)', borderTopColor: 'var(--primary)', animation: 'spin 0.8s linear infinite' }} />
-        <span>Cargando datos…</span>
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
-      </div>
-    );
+    return <div className="splash" style={{ minHeight: '60vh' }}>Cargando tus datos…</div>;
   }
+
+  const viewName = userFilter === 'all'
+    ? (users.length > 1 ? 'del grupo' : null)
+    : (users.find(u => u.id === userFilter)?.id === me.user.id ? null : `de ${users.find(u => u.id === userFilter)?.name}`);
 
   return (
     <div>
-      {/* Topbar */}
+      {/* ── Header ───────────────────────────────────────────────────────── */}
       <div className="topbar">
         <div>
-          <h1 className="page-title">
-            Hola, {userFilter === 'all' ? 'pareja 💜' : (getUser(userFilter)?.name || '')}
-          </h1>
-          <div className="page-sub">{MONTHS_LONG[month - 1]} {year} · resumen del mes</div>
+          <h1 className="page-title">Hola, {me.user.name} 👋</h1>
+          <div className="page-sub">
+            {viewName ? `Así van las finanzas ${viewName}` : 'Así van tus finanzas'}
+          </div>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <MonthNav year={year} month={month} onChange={(y, m) => { setYear(y); setMonth(m); }} />
           <UserToggle value={userFilter} onChange={setUserFilter} />
+          <MonthNav year={year} month={month} onChange={(y, m) => { setYear(y); setMonth(m); }} />
           <button className="btn primary" onClick={() => openTxnForm()}>
             <Plus size={16} /> Nueva
           </button>
         </div>
       </div>
 
-      {/* KPIs */}
-      <div className="grid grid-4" style={{ marginBottom: 20 }}>
-        <div className="card">
-          <div className="kpi-label">Ingresos</div>
-          <div className="kpi-value mono" style={{ color: 'var(--green)' }}>{fmt(incomeTotal, { compact: true })}</div>
-          <div className="kpi-foot">{txnsMonth.filter(t => t.type === 'income').length} transacciones</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Gastos</div>
-          <div className="kpi-value mono">{fmt(expenseTotal, { compact: true })}</div>
-          <div className="kpi-foot">
-            <span className={`pill ${expenseDelta > 0 ? 'down' : 'up'}`}>
-              {expenseDelta > 0 ? <ArrowUp size={10} /> : <ArrowDown size={10} />}
-              {Math.abs(expenseDelta).toFixed(0)}%
-            </span>
-            vs mes anterior
-          </div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Balance</div>
-          <div className="kpi-value mono" style={{ color: balance >= 0 ? 'var(--green)' : 'var(--red)' }}>
-            {fmt(balance, { compact: true, sign: true })}
-          </div>
-          <div className="kpi-foot">Ingresos − Gastos</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Ahorro</div>
-          <div className="kpi-value mono" style={{ color: 'var(--accent)' }}>{fmt(savings, { compact: true })}</div>
-          <div className="kpi-foot">{incomeTotal > 0 ? Math.round(savings / incomeTotal * 100) : 0}% de ingresos</div>
-        </div>
-      </div>
+      <GettingStarted hasBudget={hasBudget} />
 
-      {/* Budget bar — split into Fijos (committed, counted from day 1) and
-          Variables (per-category cap that fills up with transactions), so
-          "cuánto me queda" actually means something instead of one opaque number. */}
-      <div className="card" style={{ marginBottom: 20 }}>
-        <div className="card-head">
-          <div>
-            <div className="card-title">Gastos vs presupuesto general</div>
-            <div style={{ fontSize: 22, fontWeight: 600, marginTop: 8, letterSpacing: '-0.02em' }} className="mono">
-              {fmt(expenseTotal, { compact: true })}{' '}
-              <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>/ {fmt(budgetTotal, { compact: true })}</span>
-            </div>
-          </div>
-          {isLoadingBudget ? (
-            <span style={{ fontSize: 12, color: 'var(--text-mute)' }}>Cargando…</span>
-          ) : (
-            <span className={`pill ${budgetPct > 100 ? 'down' : budgetPct > 85 ? 'warn' : 'up'}`}>
-              {budgetPct.toFixed(0)}% usado
-            </span>
-          )}
-        </div>
+      {/* ══ PRESENTE ═════════════════════════════════════════════════════ */}
+      <SectionHead
+        eyebrow="Presente"
+        title={isCurrentMonth ? `Así va ${MONTHS_LONG[month - 1].toLowerCase()}` : `Así cerró ${MONTHS_LONG[month - 1].toLowerCase()} ${year}`}
+        desc={isCurrentMonth ? 'Lo que ha pasado este mes y cuánto te queda para lo que falta.' : 'El resumen de ese mes.'}
+      />
 
-        {/* Fijos — subscriptions, deudas automáticas y gastos fijos manuales.
-            Ya se cuentan desde el día 1, así no hayan ocurrido en la fecha exacta. */}
-        <div style={{ marginTop: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5 }}>
-            <span style={{ color: 'var(--text-dim)', fontWeight: 500 }}>🔒 Fijos <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(seguro este mes)</span></span>
-            <span className="mono" style={{ color: 'var(--text-dim)' }}>
-              {fmt(expenseFixed, { compact: true })} / {fmt(budgetFixed, { compact: true })}
-            </span>
-          </div>
-          <div className="bar" style={{ height: 6 }}>
-            <div className="bar-fill" style={{
-              width: `${Math.min(fixedPct, 100)}%`,
-              background: fixedPct > 100 ? 'var(--red)' : 'var(--amber)',
-            }} />
-          </div>
-        </div>
-
-        {/* Variables — presupuesto por categoría que se va llenando con las
-            transacciones del mes. Esta es la plata que realmente queda disponible. */}
-        <div style={{ marginTop: 12 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5 }}>
-            <span style={{ color: 'var(--text-dim)', fontWeight: 500 }}>📊 Variables <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>(por categoría)</span></span>
-            <span className="mono" style={{ color: 'var(--text-dim)' }}>
-              {fmt(expenseVariable, { compact: true })} / {fmt(budgetVariable, { compact: true })}
-            </span>
-          </div>
-          <div className="bar" style={{ height: 6 }}>
-            <div className="bar-fill" style={{
-              width: `${Math.min(variablePct, 100)}%`,
-              background: variablePct > 100 ? 'var(--red)' : variablePct > 85 ? 'var(--amber)' : 'linear-gradient(90deg, #6366f1, #a78bfa)',
-            }} />
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 12, fontSize: 12, color: 'var(--text-mute)' }}>
-          <span>{fmt(Math.max(budgetVariable - expenseVariable, 0), { compact: true })} libres en variables</span>
-          <span>Faltan {Math.max(daysLeft, 0)} días</span>
-        </div>
-      </div>
-
-      {/* Donut + AI insights */}
-      <div className="grid grid-12" style={{ marginBottom: 20 }}>
+      <div className="grid grid-12" style={{ marginBottom: 18 }}>
         <div className="col-8">
-          <div className="card">
-            <div className="card-head">
-              <div className="card-title">Gastos por categoría</div>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '200px 1fr', gap: 24, alignItems: 'center' }}>
-              <DonutChart
-                data={donutData}
-                centerLabel="Total mes"
-                centerValue={fmt(expenseTotal, { compact: true })}
-              />
-              <div className="legend">
-                {donutData.slice(0, 7).map((d, i) => (
-                  <div key={i} className="legend-row">
-                    <span className="cat-dot" style={{ background: d.color, width: 10, height: 10 }} />
-                    <span className="name">{d.label}</span>
-                    <span className="pct mono">{fmt(d.value, { compact: true })}</span>
-                    <span style={{ color: 'var(--text-mute)', fontSize: 12, minWidth: 36, textAlign: 'right' }} className="mono">
-                      {expenseTotal > 0 ? Math.round(d.value / expenseTotal * 100) : 0}%
-                    </span>
-                  </div>
-                ))}
+          <AvailableCard
+            hasBudget={hasBudget} isCurrentMonth={isCurrentMonth} current={current}
+            budgetTotal={budgetTotal} budgetFixed={budgetFixed} budgetVariable={budgetVariable}
+            daysLeft={daysLeft} onCreateBudget={() => navigate('/presupuesto')}
+          />
+        </div>
+        <div className="col-4">
+          <AlertsCard catVsBudget={catVsBudget} isCurrentMonth={isCurrentMonth} />
+        </div>
+      </div>
+
+      <div className="grid grid-4" style={{ marginBottom: 18 }}>
+        <Kpi label="Entró" value={fmt(current.income, { compact: true })} color="var(--green)"
+             foot={current.loans > 0 ? `Incluye ${fmt(current.loans, { compact: true })} prestados` : 'Ingresos del mes'} />
+        <Kpi label="Salió" value={fmt(current.expense, { compact: true })}
+             foot={expenseDelta === null ? 'Gastos del mes' : (
+               <>
+                 <span className={`pill ${expenseDelta > 0 ? 'down' : 'up'}`}>
+                   {expenseDelta > 0 ? <ArrowUp size={10} /> : <ArrowDown size={10} />}
+                   {Math.abs(Math.round(expenseDelta * 100))}%
+                 </span>
+                 vs {MONTHS_LONG[prevRef.month - 1].toLowerCase()}
+               </>
+             )} />
+        <Kpi label="Te quedó" value={fmt(current.balance, { compact: true, sign: true })}
+             color={current.balance >= 0 ? 'var(--green)' : 'var(--red)'} foot="Lo que entró menos lo que salió" />
+        <Kpi label="Ahorro"
+             value={current.savingsRate === null ? '—' : `${Math.round(current.savingsRate * 100)}%`}
+             color="var(--accent)"
+             foot={current.savingsRate === null
+               ? 'Registra tus ingresos para calcularlo'
+               : `De cada $100 que ganas, guardas $${Math.max(Math.round(current.savingsRate * 100), 0)}`} />
+      </div>
+
+      <div className="grid grid-12" style={{ marginBottom: 28 }}>
+        <div className="col-6">
+          <div className="card" style={{ height: '100%' }}>
+            <div className="card-head"><div className="card-title">¿En qué se fue el dinero?</div></div>
+            {spendByCat.length === 0 ? (
+              <EmptyHint text="Aún no hay gastos este mes." action="Registrar un gasto" onAction={() => openTxnForm()} />
+            ) : (
+              <div className="donut-layout">
+                <DonutChart data={spendByCat} centerLabel="Gastos" centerValue={fmt(current.expense, { compact: true })} />
+                <div className="legend">
+                  {spendByCat.map(d => (
+                    <div key={d.label} className="legend-row">
+                      <span className="cat-dot" style={{ background: d.color, width: 10, height: 10 }} />
+                      <span className="name">{d.label}</span>
+                      <span className="pct mono">{fmt(d.value, { compact: true })}</span>
+                      <span className="mono" style={{ color: 'var(--text-mute)', fontSize: 12, minWidth: 34, textAlign: 'right' }}>
+                        {current.expense > 0 ? Math.round((d.value / current.expense) * 100) : 0}%
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </div>
-
-        <div className="col-4">
+        <div className="col-6">
           <div className="card" style={{ height: '100%' }}>
             <div className="card-head">
-              <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                <Sparkles size={14} /> Recomendaciones IA
-              </div>
-            </div>
-            <div>
-              {aiInsights.length === 0 && (
-                <div style={{ color: 'var(--text-mute)', fontSize: 13 }}>Sin alertas este mes 🎉</div>
-              )}
-              {aiInsights.map((ins, i) => (
-                <div key={i} className="insight">
-                  <div className={`insight-icon ${ins.type}`}>{ins.icon}</div>
-                  <div style={{ minWidth: 0 }}>
-                    <div className="insight-title">{ins.title}</div>
-                    <div className="insight-body">{ins.body}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Trend + Categories vs Budget */}
-      <div className="grid grid-12" style={{ marginBottom: 20 }}>
-        <div className="col-6">
-          <div className="card">
-            <div className="card-head">
-              <div className="card-title">Tendencia 6 meses</div>
-              <div style={{ display: 'flex', gap: 14, fontSize: 11, color: 'var(--text-dim)' }}>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: '#6366f1', display: 'inline-block' }} /> Gastos
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: 2, background: '#34d399', display: 'inline-block' }} /> Ahorro
-                </span>
-              </div>
-            </div>
-            <TrendBarChart data={barData} max={barMax} />
-          </div>
-        </div>
-
-        <div className="col-6">
-          <div className="card">
-            <div className="card-head">
               <div className="card-title">Categorías vs presupuesto</div>
+              <button className="card-action" onClick={() => navigate('/presupuesto')}>Ver presupuesto →</button>
             </div>
-            {isLoadingBudget ? (
-              <div style={{ color: 'var(--text-mute)', fontSize: 13, padding: '8px 0' }}>Cargando…</div>
+            {catVsBudget.length === 0 ? (
+              <EmptyHint text="Define un presupuesto por categoría para ver aquí cómo vas en cada una."
+                         action="Crear presupuesto" onAction={() => navigate('/presupuesto')} />
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'grid', gap: 12 }}>
                 {catVsBudget.slice(0, 6).map(c => (
                   <div key={c.name}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5, fontSize: 13 }}>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span className="cat-dot" style={{ background: c.color, width: 9, height: 9 }} />
-                        {c.icon} {c.name}
-                      </span>
-                      <span className="mono" style={{ color: 'var(--text-dim)', fontSize: 12 }}>
-                        <span style={{ color: c.pct_used > 100 ? 'var(--red)' : 'var(--text)' }}>{fmt(c.actual, { compact: true })}</span>
-                        <span> / {fmt(c.planned, { compact: true })}</span>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5, fontSize: 13, gap: 8 }}>
+                      <span>{c.icon} {c.name}</span>
+                      <span className="mono" style={{ color: 'var(--text-dim)', fontSize: 12, whiteSpace: 'nowrap' }}>
+                        <span style={{ color: c.pct > 1 ? 'var(--red)' : 'var(--text)' }}>{fmt(c.actual, { compact: true })}</span>
+                        {' '}/ {fmt(c.planned, { compact: true })}
                       </span>
                     </div>
                     <div className="bar">
                       <div className="bar-fill" style={{
-                        width: `${Math.min(c.pct_used, 100)}%`,
-                        background: c.pct_used > 100 ? 'var(--red)' : c.pct_used > 85 ? 'var(--amber)' : c.color,
+                        width: `${Math.min(c.pct * 100, 100)}%`,
+                        background: c.pct > 1 ? 'var(--red)' : c.pct > 0.85 ? 'var(--amber)' : c.color,
                       }} />
                     </div>
                   </div>
                 ))}
-                {catVsBudget.length === 0 && (
-                  <div style={{ color: 'var(--text-mute)', fontSize: 13 }}>Sin presupuesto configurado para este mes.</div>
-                )}
               </div>
             )}
           </div>
         </div>
       </div>
 
-      {/* Recent transactions */}
-      <div className="card flush">
-        <div style={{ padding: '20px 22px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div className="card-title">Últimas transacciones</div>
-          <a href="/transacciones" className="card-action">Ver todas →</a>
+      {/* ══ PASADO ═══════════════════════════════════════════════════════ */}
+      <SectionHead
+        eyebrow="Pasado"
+        title="Cómo te ha ido"
+        desc="Tus últimos 6 meses: cuánto entró, cuánto salió y qué cambió."
+      />
+
+      <div className="grid grid-12" style={{ marginBottom: 18 }}>
+        <div className="col-8">
+          <div className="card" style={{ height: '100%' }}>
+            <div className="card-head"><div className="card-title">Ingresos vs gastos</div></div>
+            <IncomeExpenseChart data={history.map(m => ({ label: MONTHS_SHORT[m.month - 1], income: m.income, expense: m.expense }))} />
+          </div>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Descripción</th>
-              <th>Categoría</th>
-              <th>Usuario</th>
-              <th>Fecha</th>
-              <th className="amt">Monto</th>
-            </tr>
-          </thead>
-          <tbody>
-            {recent.map(t => {
-              const u   = getUser(t.userId) ?? t.user;
-              const cat = categories.find(c => c.id === t.categoryId)
-                       ?? { name: t.category, icon: '📦', color: '#94a3b8' };
-              return (
-                <tr key={t.id} onClick={() => openTxnForm(t)} style={{ cursor: 'pointer' }}>
-                  <td>{t.desc}</td>
-                  <td>
-                    <span className="cat-chip">
-                      <span className="cat-dot" style={{ background: cat.color }} />
-                      {cat.icon} {cat.name}
-                    </span>
-                  </td>
-                  <td>
-                    <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
-                      <Avatar user={u} /> {u?.name}
-                    </span>
-                  </td>
-                  <td className="mono" style={{ color: 'var(--text-dim)', fontSize: 13 }}>
-                    {t.date.slice(8, 10)}/{t.date.slice(5, 7)}
-                  </td>
-                  <td className="amt mono" style={{ color: t.type === 'income' ? 'var(--green)' : 'var(--text)' }}>
-                    {t.type === 'income' ? '+' : '−'}{fmt(t.amount)}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="col-4">
+          <PastStats months={completeMonths} />
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 28 }}>
+        <div className="card-head">
+          <div className="card-title">Lo que más cambió</div>
+          <span style={{ fontSize: 12, color: 'var(--text-mute)' }}>Promedio últimos 3 meses vs los 3 anteriores</span>
+        </div>
+        {shifts.length === 0 ? (
+          <div style={{ fontSize: 13, color: 'var(--text-mute)' }}>
+            Sin cambios importantes. Con más meses registrados verás aquí qué categorías suben o bajan.
+          </div>
+        ) : (
+          <div className="shift-grid">
+            {shifts.map(s => (
+              <div key={s.id} className="shift-item">
+                <span className="shift-icon" style={{ background: `${s.color}22` }}>{s.icon}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 500, fontSize: 14 }}>{s.name}</div>
+                  <div style={{ fontSize: 12, color: 'var(--text-mute)' }}>
+                    {fmt(s.before, { compact: true })} → {fmt(s.recent, { compact: true })} al mes
+                  </div>
+                </div>
+                <span className={`pill ${s.delta > 0 ? 'down' : 'up'}`}>
+                  {s.delta > 0 ? <TrendingUp size={11} /> : <TrendingDown size={11} />}
+                  {s.pct === null ? 'nuevo' : `${Math.abs(Math.round(s.pct * 100))}%`}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* ══ FUTURO ═══════════════════════════════════════════════════════ */}
+      <SectionHead
+        eyebrow="Futuro"
+        title="Si sigues así"
+        desc="Proyecciones con tu ritmo actual. No son promesas: cambian con cada decisión que tomes."
+      />
+
+      <div className="grid grid-3" style={{ marginBottom: 18 }}>
+        {isCurrentMonth ? (
+          <ProjectionCard
+            label="Este mes terminarías gastando"
+            value={fmt(projectedExpense, { compact: true })}
+            foot={current.income > 0
+              ? (current.income - projectedExpense >= 0
+                ? `Te sobrarían ~${fmt(current.income - projectedExpense, { compact: true })} de lo que entró.`
+                : `Te faltarían ~${fmt(projectedExpense - current.income, { compact: true })} frente a lo que entró.`)
+              : hasBudget
+                ? `${projectedExpense > budgetTotal ? 'Por encima' : 'Por debajo'} de tu presupuesto de ${fmt(budgetTotal, { compact: true })}.`
+                : 'Al ritmo de gasto de estos días.'}
+            tone={current.income > 0 && projectedExpense > current.income ? 'bad' : 'neutral'}
+          />
+        ) : (
+          <ProjectionCard label="Ese mes cerraste con" value={fmt(current.balance, { compact: true, sign: true })}
+                          foot="Vuelve al mes actual para ver proyecciones." tone={current.balance >= 0 ? 'good' : 'bad'} />
+        )}
+        {[6, 12].map(n => (
+          <ProjectionCard
+            key={n}
+            label={`En ${n} meses habrías ${avgNet !== null && avgNet < 0 ? 'acumulado un déficit de' : 'ahorrado'}`}
+            value={avgNet === null ? '—' : fmt(Math.abs(avgNet * n), { compact: true })}
+            foot={avgNet === null
+              ? 'Necesitamos al menos un mes completo registrado para proyectar.'
+              : `Si cada mes te queda lo de tu promedio reciente (${fmt(avgNet, { compact: true, sign: true })}), sin contar dinero prestado.`}
+            tone={avgNet === null ? 'neutral' : avgNet >= 0 ? 'good' : 'bad'}
+          />
+        ))}
+      </div>
+
+      <DebtsOutlook debts={visibleDebts} onManage={() => navigate('/presupuesto')} />
+    </div>
+  );
+}
+
+// ── Building blocks ───────────────────────────────────────────────────────────
+
+function SectionHead({ eyebrow, title, desc }) {
+  return (
+    <div className="section-head">
+      <div className="section-eyebrow">{eyebrow}</div>
+      <h2 className="section-title">{title}</h2>
+      <div className="section-desc">{desc}</div>
+    </div>
+  );
+}
+
+function Kpi({ label, value, foot, color }) {
+  return (
+    <div className="card">
+      <div className="kpi-label">{label}</div>
+      <div className="kpi-value mono" style={color ? { color } : undefined}>{value}</div>
+      <div className="kpi-foot">{foot}</div>
+    </div>
+  );
+}
+
+function EmptyHint({ text, action, onAction }) {
+  return (
+    <div style={{ padding: '18px 4px', textAlign: 'center' }}>
+      <div style={{ fontSize: 13, color: 'var(--text-dim)', marginBottom: 12, lineHeight: 1.5 }}>{text}</div>
+      {action && <button className="btn" onClick={onAction}>{action}</button>}
+    </div>
+  );
+}
+
+/** The headline: how much is left to spend this month, and per day. */
+function AvailableCard({ hasBudget, isCurrentMonth, current, budgetTotal, budgetFixed, budgetVariable, daysLeft, onCreateBudget }) {
+  if (!hasBudget) {
+    return (
+      <div className="card hero-card" style={{ height: '100%' }}>
+        <div className="kpi-label">Te quedó este mes</div>
+        <div className="hero-value mono" style={{ color: current.balance >= 0 ? 'var(--green)' : 'var(--red)' }}>
+          {fmt(current.balance, { sign: true })}
+        </div>
+        <div style={{ fontSize: 13, color: 'var(--text-dim)', margin: '6px 0 16px', lineHeight: 1.5 }}>
+          Con un presupuesto te diremos cuánto puedes gastar cada día sin pasarte.
+        </div>
+        <button className="btn primary" onClick={onCreateBudget}>Crear mi presupuesto <ArrowRight size={15} /></button>
+      </div>
+    );
+  }
+
+  const left = budgetTotal - current.expense;
+  const variableLeft = Math.max(budgetVariable - current.variable, 0);
+  const perDay = daysLeft > 0 ? variableLeft / daysLeft : 0;
+  const pct = (spent, total) => (total > 0 ? Math.min((spent / total) * 100, 100) : 0);
+
+  return (
+    <div className="card hero-card" style={{ height: '100%' }}>
+      <div className="kpi-label">{left >= 0 ? 'Te quedan del presupuesto' : 'Te pasaste del presupuesto por'}</div>
+      <div className="hero-value mono" style={{ color: left >= 0 ? 'var(--text)' : 'var(--red)' }}>{fmt(Math.abs(left))}</div>
+      <div style={{ fontSize: 13, color: 'var(--text-dim)', marginTop: 4 }}>
+        {isCurrentMonth && daysLeft > 0 && left > 0
+          ? <>≈ <strong className="mono" style={{ color: 'var(--text)' }}>{fmt(perDay)}</strong> por día para gastos variables durante los {daysLeft} días que faltan.</>
+          : `Gastaste ${fmt(current.expense, { compact: true })} de ${fmt(budgetTotal, { compact: true })} presupuestados.`}
+      </div>
+
+      <div style={{ display: 'grid', gap: 12, marginTop: 18 }}>
+        <BudgetBar label="🔒 Fijos" hint="suscripciones, cuotas y gastos fijos — ya contados" spent={current.fixed} total={budgetFixed} pct={pct(current.fixed, budgetFixed)} color="var(--amber)" />
+        <BudgetBar label="📊 Variables" hint="el día a día, por categoría" spent={current.variable} total={budgetVariable} pct={pct(current.variable, budgetVariable)}
+                   color={current.variable > budgetVariable ? 'var(--red)' : 'linear-gradient(90deg, #6366f1, #a78bfa)'} />
+      </div>
+    </div>
+  );
+}
+
+function BudgetBar({ label, hint, spent, total, pct, color }) {
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 5, gap: 8 }}>
+        <span style={{ color: 'var(--text-dim)', fontWeight: 500 }}>
+          {label} <span style={{ color: 'var(--text-mute)', fontWeight: 400 }}>({hint})</span>
+        </span>
+        <span className="mono" style={{ color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>{fmt(spent, { compact: true })} / {fmt(total, { compact: true })}</span>
+      </div>
+      <div className="bar"><div className="bar-fill" style={{ width: `${pct}%`, background: color }} /></div>
+    </div>
+  );
+}
+
+/** Things that need attention: overspent categories, pending reviews, pending payments. */
+function AlertsCard({ catVsBudget, isCurrentMonth }) {
+  const { transactions, userFilter } = useAppContext();
+  const navigate = useNavigate();
+
+  const alerts = [];
+  catVsBudget.filter(c => c.pct > 1).slice(0, 2).forEach(c => alerts.push({
+    icon: <AlertTriangle size={15} />, tone: 'warn',
+    text: <>Te pasaste en <strong>{c.name}</strong>: {fmt(c.actual, { compact: true })} de {fmt(c.planned, { compact: true })}.</>,
+    to: '/presupuesto',
+  }));
+  if (isCurrentMonth) {
+    catVsBudget.filter(c => c.pct > 0.85 && c.pct <= 1).slice(0, 1).forEach(c => alerts.push({
+      icon: <Clock size={15} />, tone: 'proj',
+      text: <>Casi llegas al tope de <strong>{c.name}</strong> ({Math.round(c.pct * 100)}%).</>,
+      to: '/presupuesto',
+    }));
+  }
+  const mine = userFilter === 'all' ? transactions : transactions.filter(t => t.userId === userFilter);
+  const toReview = mine.filter(t => t.needsReview).length;
+  if (toReview > 0) alerts.push({
+    icon: <Tag size={15} />, tone: 'tip',
+    text: <>{toReview} transacci{toReview === 1 ? 'ón importada' : 'ones importadas'} por categorizar.</>,
+    to: '/extractos',
+  });
+  const unpaid = mine.filter(t => t.isPending && t.recurringExpenseId).length;
+  if (isCurrentMonth && unpaid > 0) alerts.push({
+    icon: <CalendarClock size={15} />, tone: 'proj',
+    text: <>{unpaid} gasto{unpaid === 1 ? ' fijo' : 's fijos'} por marcar como pagado{unpaid === 1 ? '' : 's'}.</>,
+    to: '/transacciones',
+  });
+
+  return (
+    <div className="card" style={{ height: '100%' }}>
+      <div className="card-head"><div className="card-title">Para tener en cuenta</div></div>
+      {alerts.length === 0 ? (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', fontSize: 13, color: 'var(--text-dim)' }}>
+          <CircleCheck size={18} style={{ color: 'var(--green)' }} /> Todo en orden por ahora.
+        </div>
+      ) : alerts.slice(0, 4).map((a, i) => (
+        <button key={i} className="insight alert-item" onClick={() => navigate(a.to)}>
+          <div className={`insight-icon ${a.tone}`}>{a.icon}</div>
+          <div className="insight-body" style={{ color: 'var(--text)' }}>{a.text}</div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PastStats({ months }) {
+  if (months.length === 0) {
+    return (
+      <div className="card" style={{ height: '100%' }}>
+        <div className="card-head"><div className="card-title">Tus promedios</div></div>
+        <div style={{ fontSize: 13, color: 'var(--text-mute)', lineHeight: 1.5 }}>
+          Cuando completes tu primer mes verás aquí cuánto gastas y ahorras en promedio.
+        </div>
+      </div>
+    );
+  }
+  const avg = (pick) => months.reduce((s, m) => s + pick(m), 0) / months.length;
+  const best = months.reduce((a, b) => (b.saved > a.saved ? b : a));
+  const rates = months.filter(m => m.savingsRate !== null);
+  const avgRate = rates.length ? rates.reduce((s, m) => s + m.savingsRate, 0) / rates.length : null;
+
+  return (
+    <div className="card" style={{ height: '100%' }}>
+      <div className="card-head"><div className="card-title">Tus promedios</div></div>
+      <div style={{ display: 'grid', gap: 14 }}>
+        <Stat label="Gastas al mes" value={fmt(avg(m => m.expense), { compact: true })} />
+        <Stat label="Te entra al mes" value={fmt(avg(m => m.ownIncome), { compact: true })} hint="sin contar préstamos" />
+        <Stat label="Ahorras" value={avgRate === null ? '—' : `${Math.round(avgRate * 100)}%`} hint="de lo que ganas" />
+        <Stat label="Tu mejor mes" value={`${MONTHS_LONG[best.month - 1]}`} hint={`guardaste ${fmt(best.saved, { compact: true })}`} />
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--text-mute)', marginTop: 12 }}>
+        Basado en {months.length} mes{months.length === 1 ? '' : 'es'} completo{months.length === 1 ? '' : 's'}.
+      </div>
+    </div>
+  );
+}
+
+function Stat({ label, value, hint }) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+      <span style={{ fontSize: 13, color: 'var(--text-dim)' }}>
+        {label}{hint && <span style={{ display: 'block', fontSize: 11, color: 'var(--text-mute)' }}>{hint}</span>}
+      </span>
+      <span className="mono" style={{ fontWeight: 600, fontSize: 16 }}>{value}</span>
+    </div>
+  );
+}
+
+function ProjectionCard({ label, value, foot, tone }) {
+  const color = tone === 'good' ? 'var(--green)' : tone === 'bad' ? 'var(--red)' : 'var(--text)';
+  return (
+    <div className="card">
+      <div className="kpi-label">{label}</div>
+      <div className="kpi-value mono" style={{ color }}>{value}</div>
+      <div className="kpi-foot" style={{ display: 'block', lineHeight: 1.5 }}>{foot}</div>
+    </div>
+  );
+}
+
+function DebtsOutlook({ debts, onManage }) {
+  if (debts.length === 0) {
+    return (
+      <div className="card">
+        <div className="card-head"><div className="card-title">Tus deudas</div></div>
+        <div style={{ fontSize: 13, color: 'var(--text-dim)' }}>
+          No tienes deudas activas registradas. Si tienes créditos o tarjetas, agrégalos en Presupuesto para saber cuándo terminarás de pagarlos.
+        </div>
+      </div>
+    );
+  }
+  const rows = debts
+    .map(d => ({ debt: d, payoff: debtPayoff(d) }))
+    .sort((a, b) => (a.payoff.months ?? 9999) - (b.payoff.months ?? 9999));
+  const finite = rows.filter(r => r.payoff.date);
+  const lastDate = finite.length === rows.length && finite.length > 0
+    ? finite.reduce((a, b) => (b.payoff.date > a.payoff.date ? b : a)).payoff.date
+    : null;
+  const totalPending = debts.reduce((s, d) => s + (d.pending_amount ?? 0), 0);
+
+  return (
+    <div className="card">
+      <div className="card-head">
+        <div className="card-title">Tus deudas</div>
+        <button className="card-action" onClick={onManage}>Gestionar →</button>
+      </div>
+      <div style={{ fontSize: 14, marginBottom: 14, lineHeight: 1.5 }}>
+        Debes <strong className="mono">{fmt(totalPending)}</strong>.
+        {lastDate && <> Pagando como hasta ahora, quedarás <strong>libre de deudas en {monthYear(lastDate)}</strong>.</>}
+      </div>
+      <div style={{ display: 'grid', gap: 10 }}>
+        {rows.map(({ debt, payoff }) => (
+          <div key={debt.id} className="debt-line">
+            <span className="cat-dot" style={{ background: debt.color, width: 10, height: 10 }} />
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ fontWeight: 500 }}>{debt.name}</span>
+              <span style={{ display: 'block', fontSize: 12, color: 'var(--text-mute)' }}>
+                Pendiente {fmt(debt.pending_amount, { compact: true })}
+              </span>
+            </span>
+            <span style={{ fontSize: 13, textAlign: 'right' }}>
+              {payoff.date && payoff.months > 0 && <>Libre en <strong>{monthYear(payoff.date)}</strong><span style={{ display: 'block', fontSize: 11, color: 'var(--text-mute)' }}>{payoff.months} cuota{payoff.months === 1 ? '' : 's'}</span></>}
+              {payoff.noPayment && <span style={{ color: 'var(--text-mute)' }}>Sin cuota definida</span>}
+              {payoff.never && <span style={{ color: 'var(--red)' }}>La cuota no cubre los intereses</span>}
+            </span>
+          </div>
+        ))}
       </div>
     </div>
   );

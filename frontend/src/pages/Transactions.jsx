@@ -17,7 +17,7 @@ import { Check, CircleDollarSign, Copy, FileUp, Plus, Search, Tag, Trash2, X } f
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { filterTxns } from '../data/seed.js';
-import { fmt } from './Dashboard.jsx';
+import { fmt } from '../utils/format.js';
 import Avatar from '../components/Avatar.jsx';
 import MonthNav from '../components/MonthNav.jsx';
 import UserToggle from '../components/UserToggle.jsx';

@@ -13,7 +13,7 @@ import { AlertTriangle, ArrowDown, ArrowUp, Bell, PiggyBank, Sparkles, Target, T
 import { useAppContext } from '../context/AppContext.jsx';
 import { CATEGORIES } from '../data/categories.js';
 import { filterTxns } from '../data/seed.js';
-import { fmt } from './Dashboard.jsx';
+import { fmt } from '../utils/format.js';
 import MonthNav from '../components/MonthNav.jsx';
 import UserToggle from '../components/UserToggle.jsx';
 

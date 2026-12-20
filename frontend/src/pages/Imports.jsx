@@ -12,7 +12,7 @@ import { CircleCheck, FileUp, Tag } from 'lucide-react';
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { getImports } from '../api/client.js';
-import { fmt } from './Dashboard.jsx';
+import { fmt } from '../utils/format.js';
 import { fmtDayYear, fmtRange } from '../utils/importFormat.js';
 import Avatar from '../components/Avatar.jsx';
 import UserToggle from '../components/UserToggle.jsx';

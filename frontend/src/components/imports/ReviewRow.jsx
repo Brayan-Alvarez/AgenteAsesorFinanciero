@@ -8,7 +8,7 @@
 
 import { Check, CircleCheck, LoaderCircle, Pencil, Trash2 } from 'lucide-react';
 
-import { fmt } from '../../pages/Dashboard.jsx';
+import { fmt } from '../../utils/format.js';
 import { fmtDay } from '../../utils/importFormat.js';
 import CategorySelector from '../CategorySelector.jsx';
 import SourceBadge from './SourceBadge.jsx';

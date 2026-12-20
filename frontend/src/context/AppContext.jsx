@@ -23,6 +23,14 @@ import {
 
 const AppContext = createContext(null);
 
+// Current AND previous year: the Dashboard compares the last 6–12 months, which
+// crosses into last year every January–June. Two requests instead of one huge one.
+function loadTwoYears() {
+  const year = new Date().getFullYear();
+  return Promise.all([getTransactionsDb({ year }), getTransactionsDb({ year: year - 1 })])
+    .then(([current, previous]) => [...current, ...previous]);
+}
+
 const INITIAL_CHAT = [
   { role: 'agent', text: '¡Hola! Soy tu asesor financiero personal. ¿En qué te puedo ayudar hoy?' },
 ];
@@ -85,7 +93,7 @@ export function AppProvider({ children }) {
         setCategories(catsData);
 
         // 2. Load transactions (requires users + categories for mapping)
-        return getTransactionsDb({ year }).then(txns => {
+        return loadTwoYears().then(txns => {
           setTransactions(txns.map(t => mapTxn(t, catsData, usersData)));
           return [usersData, catsData];
         });
@@ -117,7 +125,7 @@ export function AppProvider({ children }) {
         ]).then(([subResult, recurResult, debtResult, incomeResult, primaResult]) => {
           const totalNew = (subResult.created ?? 0) + (recurResult.created ?? 0) + (debtResult.created ?? 0) + (incomeResult.created ?? 0) + (primaResult.created ?? 0);
           if (totalNew > 0) {
-            return getTransactionsDb({ year }).then(txns => {
+            return loadTwoYears().then(txns => {
               setTransactions(txns.map(t => mapTxn(t, catsData, usersData)));
             });
           }
@@ -285,9 +293,8 @@ export function AppProvider({ children }) {
 
   // Re-fetch current-year transactions after a bulk operation (e.g. category migration).
   const reloadTransactions = useCallback(async () => {
-    const year = new Date().getFullYear();
     try {
-      const txns = await getTransactionsDb({ year });
+      const txns = await loadTwoYears();
       // categories/users may have changed too — use latest state via functional update
       setTransactions(prev => {
         void prev; // intentional: we replace entirely with fresh data

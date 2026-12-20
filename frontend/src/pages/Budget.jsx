@@ -24,7 +24,7 @@ import {
   getIncome, upsertIncome, getIncomeHistory, seedIncomeHistory,
   createPrima, updatePrima, deletePrima, processPrimas,
 } from '../api/client.js';
-import { fmt } from './Dashboard.jsx';
+import { fmt } from '../utils/format.js';
 import { computeAutoBudgetExtras } from '../utils/autoBudget.js';
 import Avatar from '../components/Avatar.jsx';
 import CategorySelector from '../components/CategorySelector.jsx';
