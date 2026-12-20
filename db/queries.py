@@ -20,6 +20,8 @@ import logging
 from datetime import date as _date_cls
 from typing import Optional
 
+from postgrest.exceptions import APIError
+
 from db.client import get_supabase
 
 logger = logging.getLogger(__name__)
@@ -599,6 +601,82 @@ def create_debt_payment(
 # A retanqueo is new money borrowed on top of an existing debt (e.g. asking mom
 # for more on the same loan). It increases the pending balance instead of
 # creating a separate debt, so payments, projections and history stay together.
+#
+# It ALSO creates an income transaction for that month: the borrowed money comes
+# in and is then spent (those expenses are registered), so without the matching
+# income the month's "ingresos − gastos" would look artificially negative.
+#
+# The income goes to its own "Préstamos recibidos" category — NOT "Ingresos":
+# generate_income_transactions() skips the monthly salary when an income already
+# exists in "Ingresos" that month, so a retanqueo there would hide the salary.
+# It also does NOT set transactions.debt_id: that field means "payment to this
+# debt" and the installment logic looks transactions up by it.
+
+def _get_or_create_loans_received_category() -> str:
+    """UUID of the 'Préstamos recibidos' category (income from retanqueos)."""
+    sb  = _sb()
+    res = sb.table("categories").select("id").eq("name", "Préstamos recibidos").limit(1).execute()
+    if res.data:
+        return res.data[0]["id"]
+    return sb.table("categories").insert({
+        "name":       "Préstamos recibidos",
+        "icon":       "🏦",
+        "color":      "#0ea5e9",
+        "type":       "variable",
+        "sort_order": 1,
+        "is_active":  True,
+    }).execute().data[0]["id"]
+
+
+def _record_disbursement_income(disbursement: dict, debt: dict | None) -> str | None:
+    """Create the income transaction for a retanqueo and link it. Returns its id.
+
+    Order matters: income_recorded is set FIRST — if the 014 migration hasn't
+    been run that update fails and nothing is created (no orphan transaction).
+    """
+    sb = _sb()
+    sb.table("debt_disbursements").update({"income_recorded": True}) \
+        .eq("id", disbursement["id"]).execute()
+
+    debt = debt or {}
+    # Who received the money: the person chosen in the form → debt owner → first user
+    user_id = disbursement.get("received_by") or debt.get("user_id")
+    if not user_id:
+        users = get_users()
+        user_id = users[0]["id"] if users else None
+    if not user_id:
+        return None
+
+    debt_name = debt.get("name") or "crédito"
+    txn = sb.table("transactions").insert({
+        "user_id":     user_id,
+        "date":        disbursement["date"],
+        "category_id": _get_or_create_loans_received_category(),
+        "description": f"Retanqueo · {debt_name}",
+        "amount":      disbursement["amount"],
+        "type":        "income",
+        "notes":       disbursement.get("description") or disbursement.get("notes")
+                       or f"Dinero recibido por retanqueo de {debt_name}",
+    }).execute().data[0]
+
+    sb.table("debt_disbursements").update({"transaction_id": txn["id"]}) \
+        .eq("id", disbursement["id"]).execute()
+    return txn["id"]
+
+
+def record_missing_disbursement_income() -> int:
+    """Backfill: create the income transaction for retanqueos registered before
+    this feature existed (income_recorded = false). Idempotent; returns how many."""
+    sb = _sb()
+    pending = sb.table("debt_disbursements").select("*").eq("income_recorded", False).execute().data
+    if not pending:
+        return 0
+    debt_ids = list({d["debt_id"] for d in pending})
+    debts = {d["id"]: d for d in sb.table("debts").select("id, name, user_id").in_("id", debt_ids).execute().data}
+    for disb in pending:
+        _record_disbursement_income(disb, debts.get(disb["debt_id"]))
+    return len(pending)
+
 
 def create_debt_disbursement(
     debt_id:     str,
@@ -618,18 +696,33 @@ def create_debt_disbursement(
         "notes":       notes,
     }).execute()
 
+    disbursement = res.data[0]
+
     # The balance just went up, so a debt previously marked as paid is active again.
     sb.table("debts").update({"status": "active"}).eq("id", debt_id).execute()
-    return res.data[0]
+
+    # Money received → income of the month (see section comment above)
+    try:
+        debt = sb.table("debts").select("id, name, user_id").eq("id", debt_id).execute().data
+        disbursement["transaction_id"] = _record_disbursement_income(disbursement, debt[0] if debt else None)
+    except APIError as exc:
+        # Most likely migration 014 is missing: keep the retanqueo, skip the income
+        logger.warning("Retanqueo saved without income transaction (run migration 014?): %s", exc.message)
+    return disbursement
 
 
 def delete_debt_disbursement(disbursement_id: str) -> None:
     sb = _sb()
-    row = sb.table("debt_disbursements").select("debt_id") \
+    # "*" instead of naming transaction_id: works even before migration 014
+    row = sb.table("debt_disbursements").select("*") \
         .eq("id", disbursement_id).single().execute().data
     if not row:
         return
     sb.table("debt_disbursements").delete().eq("id", disbursement_id).execute()
+
+    # The retanqueo's income transaction goes with it
+    if row.get("transaction_id"):
+        sb.table("transactions").delete().eq("id", row["transaction_id"]).execute()
 
     # Removing a retanqueo lowers the balance — it may now be fully paid.
     debt = get_debt(row["debt_id"])

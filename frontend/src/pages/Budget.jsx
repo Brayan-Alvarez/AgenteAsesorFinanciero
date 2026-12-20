@@ -767,6 +767,11 @@ function DisbursementForm({ debt, users, onSave, onCancel }) {
               La deuda estaba pagada — volverá a quedar activa.
             </div>
           )}
+          <div style={{ fontSize: 12, color: 'var(--text-mute)', marginTop: 4 }}>
+            💰 También se registra como <strong style={{ color: 'var(--green)' }}>ingreso</strong> de{' '}
+            {users.find(u => u.id === form.received_by)?.name ?? 'quien lo recibe'} en esa fecha
+            (categoría “Préstamos recibidos”), para que el balance del mes cuadre.
+          </div>
         </div>
       )}
 
@@ -2557,10 +2562,10 @@ export default function Budget() {
   const handleEditDebt      = async (data)           => { try { await updateDebt(editingDebt.id, data); setEditingDebt(null); await loadDebts(); } catch (err) { console.error(err); alert(`Error al guardar: ${err?.response?.data?.detail ?? err?.message ?? err}`); } };
   const handleDeleteDebt    = async (id)             => { if (!confirm('¿Eliminar esta deuda y todos sus abonos?')) return; try { await deleteDebt(id); await loadDebts(); } catch (err) { console.error(err); } };
   const handleAddPayment    = async (debtId, data)   => { try { await addDebtPayment(debtId, data); setPaymentTarget(null); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
-  // Retanqueos don't create transactions, so only the debts list needs reloading
+  // A retanqueo also creates (or, when deleted, removes) its income transaction → reload both.
   // Errors propagate to DisbursementForm, which shows them in the modal
-  const handleAddDisbursement    = async (debtId, data) => { await addDebtDisbursement(debtId, data); setDisbursementTarget(null); await loadDebts(); };
-  const handleDeleteDisbursement = async (id)           => { try { await deleteDebtDisbursement(id); await loadDebts(); } catch (err) { console.error(err); } };
+  const handleAddDisbursement    = async (debtId, data) => { await addDebtDisbursement(debtId, data); setDisbursementTarget(null); await Promise.all([loadDebts(), reloadTransactions()]); };
+  const handleDeleteDisbursement = async (id)           => { try { await deleteDebtDisbursement(id); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
   const handleDeletePayment = async (paymentId)      => { try { await deleteDebtPayment(paymentId); await Promise.all([loadDebts(), reloadTransactions()]); } catch (err) { console.error(err); } };
 
   // ── Subscription actions ─────────────────────────────────────────────────────

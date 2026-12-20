@@ -66,13 +66,20 @@ async def process_debt_installments(
     year:  int = Query(...),
     month: int = Query(..., ge=1, le=12),
 ) -> dict:
-    """Idempotent: creates auto-pay installment transactions for all eligible debts."""
+    """Idempotent: creates auto-pay installment transactions for all eligible debts,
+    plus the income transaction of any retanqueo that doesn't have one yet."""
     try:
         created = q.process_pending_debt_installments(year, month)
-        return {"created": created}
     except Exception as exc:
         logger.exception("POST /api/debts/process failed.")
         raise HTTPException(500, "Could not process debt installments.") from exc
+
+    # Separate try: a missing 014 migration must not break installment processing
+    try:
+        created += q.record_missing_disbursement_income()
+    except APIError as exc:
+        logger.warning("Retanqueo income backfill skipped (run migration 014?): %s", exc.message)
+    return {"created": created}
 
 
 @router.put("/debts/{debt_id}", response_model=DebtOut)

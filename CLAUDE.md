@@ -711,7 +711,7 @@ CREATE INDEX IF NOT EXISTS idx_debt_disbursements_debt ON debt_disbursements(deb
 - `pending_amount = current_total − capital pagado`
 - Un retanqueo sobre una deuda pagada la reactiva (`status = 'active'`); borrar un retanqueo
   puede volver a dejarla en `paid`
-- No crea transacción: el dinero prestado no es ingreso, y en lo que se gaste se registra aparte
+- ~~No crea transacción~~ → desde Phase 14 SÍ crea un **ingreso** del mes (ver Phase 14)
 
 **Cambios implementados:**
 - [x] `db/queries.py` — `_compute_debt_stats` suma retanqueos; `create/delete_debt_disbursement`
@@ -787,6 +787,24 @@ y monto exactos); el usuario solo confirma nombre y categoría.*
   `components/imports/*`, `utils/importFormat.js`; badge "🏷 por categorizar" + filtro en
   Transactions.jsx
 - Tests: `tests/test_statement_parser.py`, `test_statement_matching.py`, `test_statement_importer.py`
+
+### Phase 14 — Los retanqueos cuentan como ingreso ✅ COMPLETE
+*El dinero de un retanqueo entra al hogar y luego se gasta (esos gastos sí se registran); sin
+un ingreso que lo compense, "ingresos − gastos" del mes quedaba negativo de forma artificial.*
+
+- Al registrar un retanqueo se crea una transacción `type='income'` en la fecha del retanqueo,
+  para quien lo recibió (`received_by` → dueño de la deuda → primer usuario), descripción
+  "Retanqueo · {deuda}", categoría **"Préstamos recibidos"** (se crea sola).
+- NO usa la categoría "Ingresos": `generate_income_transactions` omite el salario del mes si ya
+  hay un ingreso en "Ingresos". NO pone `debt_id`: ese campo significa "abono a la deuda" y la
+  lógica de cuotas busca transacciones por él.
+- `debt_disbursements.transaction_id` enlaza el ingreso; borrar el retanqueo borra su ingreso.
+- Retanqueos anteriores: `record_missing_disbursement_income()` (llamado en
+  `POST /api/debts/process`, o sea al abrir la app) les crea el ingreso una sola vez
+  (`income_recorded=false` → `true`); un ingreso borrado a mano no se vuelve a crear.
+- Si la migración no se ha corrido, el retanqueo se guarda igual (sin ingreso) y se loguea.
+
+**SQL migration requerida en Supabase:** `db/migrations/014_disbursement_income.sql`
 
 ---
 
