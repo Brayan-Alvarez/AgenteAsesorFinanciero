@@ -14,7 +14,7 @@ from data.statements import (
     UnsupportedStatementError,
     parse_statement_text,
 )
-from data.statements.davivienda import parse_cop
+from data.statements.davivienda import original_amount_note, parse_cop
 
 SAMPLE = """Banco Davivienda S.A.
 Extracto noviembre
@@ -132,7 +132,7 @@ def test_interest_row_is_included(statement) -> None:
 def test_inline_layout_attaches_currency_note() -> None:
     rows = parse_statement_text(SAMPLE_INLINE_CURRENCY).rows
     assert len(rows) == 2
-    assert rows[0].notes == "Valor original: 36,900.00 PESO COLOMBIANO"
+    assert rows[0].notes == "El comercio cobró $36.900 · +$738 (2%) de recargo internacional"
     assert rows[1].notes is None
 
 
@@ -157,7 +157,7 @@ def test_split_layout_rows_are_joined_with_their_currency_note(statement) -> Non
     assert disney.amount == 37_638
     assert disney.date == date(2026, 11, 7)
     assert disney.external_ref == "0001172"
-    assert disney.notes == "Valor original: 36,900.00 PESO COLOMBIANO"
+    assert disney.notes == "El comercio cobró $36.900 · +$738 (2%) de recargo internacional"
 
 
 def test_all_movements_of_the_sample_are_found(statement) -> None:
@@ -175,4 +175,16 @@ Detalle de movimientos del mes
 """
     rows = parse_statement_text(text).rows
     assert [r.amount for r in rows] == [65_000, 10_098]
-    assert rows[1].notes == "Valor original: 9,900.00PESO COLOMBIANO"
+    assert rows[1].notes == "El comercio cobró $9.900 · +$198 (2%) de recargo internacional"
+
+
+@pytest.mark.parametrize("line,charged,expected", [
+    ("9,900.00 PESO COLOMBIANO", 10_098, "El comercio cobró $9.900 · +$198 (2%) de recargo internacional"),
+    ("198,757.00 PESO COLOMBIANO", 202_732, "El comercio cobró $198.757 · +$3.975 (2%) de recargo internacional"),
+    ("9,900.00 PESO COLOMBIANO", 9_900, "El comercio cobró $9.900"),
+    ("5.00 US DOLLAR", 16_512, "Cobro original: US$5.00 · tasa efectiva $3.302 por dólar"),
+    ("20.00 US DOLLAR", 64_219, "Cobro original: US$20.00 · tasa efectiva $3.211 por dólar"),
+    ("10.00 EURO", 45_000, "Cobro original: €10.00 · tasa efectiva $4.500 por unidad"),
+])
+def test_original_amount_note(line: str, charged: int, expected: str) -> None:
+    assert original_amount_note(line, charged) == expected

@@ -60,7 +60,10 @@ _TAIL_RE = re.compile(r"^-?\$\s?-?[\d.,]+-?\s+\d+\s*de\s*\d+(?:\s+\S+)*$")
 
 # Second line with the original amount of a foreign/online purchase,
 # e.g. "5.00 US DOLLAR" or "198,757.00 PESO COLOMBIANO".
-_CURRENCY_LINE_RE = re.compile(r"^[\d.,]+\s*[A-Z][A-Z ]+$")
+_CURRENCY_LINE_RE = re.compile(r"^(?P<amount>[\d.,]+)\s*(?P<currency>[A-Z][A-Z ]+)$")
+
+# Currency names as printed by the bank → symbol used in the readable note
+_CURRENCY_SYMBOLS = {"US DOLLAR": "US$", "EURO": "€", "EUROS": "€"}
 
 _PERIOD_RE = re.compile(
     r"(\d{2})/([A-Za-z]{3})/(\d{4})\s*-\s*(\d{2})/([A-Za-z]{3})/(\d{4})"
@@ -90,7 +93,7 @@ def parse(text: str) -> ParsedStatement:
 
     last_row: StatementRow | None = None   # currency lines after it belong to it
     head: str | None = None                # pending head line of a split movement
-    head_notes: list[str] = []
+    head_notes: list[str] = []             # raw currency lines of the pending head
 
     for raw_line in text.splitlines():
         line = raw_line.strip()
@@ -105,12 +108,12 @@ def parse(text: str) -> ParsedStatement:
 
         if head is not None:
             if _CURRENCY_LINE_RE.match(line):
-                head_notes.append(f"Valor original: {line}")
+                head_notes.append(line)   # formatted once the row's amount is known
                 continue
             if _TAIL_RE.match(line):
                 row = _parse_row(f"{head} {line}")
                 if row is not None:
-                    row.notes = " · ".join(head_notes) or None
+                    row.notes = " · ".join(original_amount_note(n, row.amount) for n in head_notes) or None
                     statement.rows.append(row)
                     last_row, head = row, None
                     continue
@@ -118,7 +121,7 @@ def parse(text: str) -> ParsedStatement:
 
         # A currency line only makes sense right after a movement row
         if last_row is not None and _CURRENCY_LINE_RE.match(line):
-            last_row.notes = _join_notes(last_row.notes, f"Valor original: {line}")
+            last_row.notes = _join_notes(last_row.notes, original_amount_note(line, last_row.amount))
             last_row = None
             continue
         last_row = None   # headers, legal text... end the "continuation" window
@@ -183,6 +186,45 @@ def _make_date(day: str, month_abbr: str, year: str) -> date | None:
 def _find_card_last4(text: str) -> str | None:
     m = _CARD_RE.search(text)
     return m.group(1) if m else None
+
+
+def original_amount_note(line: str, charged: int) -> str:
+    """Readable note from the bank's "original amount" line.
+
+    Foreign merchants charge in their own terms and the bank adds a surcharge:
+        "9,900.00 PESO COLOMBIANO", charged 10,098
+            → "El comercio cobró $9.900 · +$198 (2%) de recargo internacional"
+        "5.00 US DOLLAR", charged 16,512
+            → "Cobro original: US$5.00 · tasa efectiva $3.302 por dólar"
+    """
+    m = _CURRENCY_LINE_RE.match(line.strip())
+    if not m:
+        return line
+    currency = re.sub(r"\s+", " ", m.group("currency")).strip()
+    # The bank prints these with "," thousands and "." decimals: "198,757.00"
+    original = float(m.group("amount").replace(",", "") or 0)
+
+    if currency.startswith("PESO"):
+        merchant = round(original)
+        surcharge = charged - merchant
+        note = f"El comercio cobró {_cop(merchant)}"
+        if surcharge > 0 and merchant > 0:
+            pct = round(surcharge / merchant * 100, 1)
+            note += f" · +{_cop(surcharge)} ({pct:g}%) de recargo internacional"
+        return note
+
+    symbol = _CURRENCY_SYMBOLS.get(currency)
+    shown = f"{symbol}{original:,.2f}" if symbol else f"{original:,.2f} {currency.title()}"
+    note = f"Cobro original: {shown}"
+    if original > 0:
+        unit = "dólar" if currency == "US DOLLAR" else "unidad"
+        note += f" · tasa efectiva {_cop(round(charged / original))} por {unit}"
+    return note
+
+
+def _cop(value: int) -> str:
+    """12345 → "$12.345" (Colombian thousands separator)."""
+    return f"${value:,}".replace(",", ".")
 
 
 def _join_notes(existing: str | None, extra: str) -> str:
