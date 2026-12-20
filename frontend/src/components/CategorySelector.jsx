@@ -35,11 +35,13 @@ export default function CategorySelector({ categories, categoryId, subcategoryId
       const spaceBelow = window.innerHeight - rect.bottom;
       const maxH = 480;
       const openUp = spaceBelow < Math.min(maxH, 300) && rect.top > spaceBelow;
+      // Never narrower than 280px (e.g. inside a table cell), and keep it on screen
+      const width = Math.min(Math.max(rect.width, 280), window.innerWidth - 16);
       setDropdownPos({
         top:    openUp ? undefined : rect.bottom + 4,
         bottom: openUp ? window.innerHeight - rect.top + 4 : undefined,
-        left:   rect.left,
-        width:  rect.width,
+        left:   Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+        width,
       });
     }
     setOpen(o => !o);

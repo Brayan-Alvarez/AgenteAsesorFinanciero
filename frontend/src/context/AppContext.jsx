@@ -49,6 +49,9 @@ function mapTxn(item, categories = [], users = []) {
     debtId:              item.debt_id ?? null,           // set when this transaction is a debt payment
     recurringExpenseId:  item.recurring_expense_id ?? null, // set when auto-created by a "gasto fijo"
     isPending:           item.is_pending ?? false,       // "gasto fijo" not marked as paid yet
+    importId:            item.import_id ?? null,         // set when it came from a bank statement import
+    needsReview:         item.needs_review ?? false,     // imported, name/category not confirmed yet
+    statementDescription: item.statement_description ?? null, // raw text from the bank statement
     user,
   };
 }
@@ -219,6 +222,13 @@ export function AppProvider({ children }) {
     setTransactions(prev => prev.map(t => t.id === id ? mapTxn(updated, categories, users) : t));
   }, [categories, users]);
 
+  // Patch several transactions with fresh API rows (e.g. after confirming
+  // imported transactions) without re-fetching the whole year.
+  const applyTransactionUpdates = useCallback((rows) => {
+    const byId = new Map(rows.map(r => [r.id, r]));
+    setTransactions(prev => prev.map(t => byId.has(t.id) ? mapTxn(byId.get(t.id), categories, users) : t));
+  }, [categories, users]);
+
   // Re-fetch all categories (active + inactive) — used after bulk operations (migration).
   const reloadCategories = useCallback(async () => {
     try {
@@ -372,6 +382,7 @@ export function AppProvider({ children }) {
     updateTransaction,
     deleteTransaction,
     completeTransaction,
+    applyTransactionUpdates,
 
     // Category management
     reloadCategories,
@@ -417,7 +428,7 @@ export function AppProvider({ children }) {
   }), [
     users, categories, transactions, subscriptions, recurringExpenses, isLoadingTxns, txnsError, getUser,
     userFilter,
-    addTransaction, updateTransaction, deleteTransaction, completeTransaction,
+    addTransaction, updateTransaction, deleteTransaction, completeTransaction, applyTransactionUpdates,
     reloadCategories, reloadTransactions,
     addCategoryLocal, addSubcategoryLocal, deactivateCategoryLocal, deactivateSubcategoryLocal,
     reloadSubscriptions, addSubscriptionLocal, removeSubscriptionLocal, updateSubscriptionLocal,

@@ -299,6 +299,10 @@ POST   /api/subscriptions/process           → idempotent: create pending subsc
 GET    /api/income?year=&month=             → effective income per user (carry-forward)
 POST   /api/income                          → upsert income + record history
 GET    /api/income/history?user_id=         → audit log of income changes
+POST   /api/imports/parse                   → upload statement PDF (multipart) → preview, saves nothing
+GET/POST /api/imports                       → list imports (stats) / commit reviewed preview
+GET/DELETE /api/imports/{id}                → import + its transactions / delete import (cascades)
+POST   /api/imports/review                  → confirm name/category of imported txns (learns rules)
 ```
 
 ---
@@ -733,6 +737,54 @@ que aún no habían ocurrido y bajaba el saldo antes de tiempo. Ahora se separan
   (app no abierta), se confirma en el siguiente procesamiento
 - Transactions.jsx: cuotas pendientes muestran "⏳ programada" sin botón "Marcar pagado"
   (cambiar su fecha a mano generaría un duplicado)
+
+### Phase 13 — Importación de extractos bancarios ✅ COMPLETE
+*Se sube el PDF del extracto de la tarjeta y las transacciones del mes se crean solas (fecha
+y monto exactos); el usuario solo confirma nombre y categoría.*
+
+**Flujo (página "Extractos", `/extractos`):**
+1. **Subir** — usuario + PDF (+ contraseña si el PDF la tiene). `POST /api/imports/parse`
+   devuelve una vista previa; no guarda nada y el archivo nunca se almacena.
+2. **Revisar** — rango de fechas (por defecto el periodo del extracto) y decisiones por fila:
+   - *Posible duplicado*: mismo monto y mismo día o ±1 día que una transacción ya registrada
+     (manual, gasto fijo, cuota). Emparejamiento 1 a 1; las filas del extracto NUNCA se comparan
+     entre sí (dos compras iguales el mismo día son dos compras). Por defecto: ignorar.
+   - *Suscripción*: se reconoce por nombre, no por monto (los cobros en USD varían). Por defecto
+     "Usar monto real": la transacción automática de la suscripción toma el monto/fecha del banco.
+   - *Ya importada*: mismo nº de transacción del banco + fecha + monto → no se vuelve a crear.
+   - *Devoluciones*: no se importan por defecto (si se marcan, entran como ingreso).
+3. **Categorizar** (`/extractos/:id`) — cada transacción importada queda `needs_review=true`
+   ("por categorizar") hasta que el usuario confirma nombre y categoría.
+
+**Decisiones de diseño:**
+- Parser determinístico (`pdfplumber` + regex por banco en `data/statements/`), NO un LLM:
+  son montos de dinero; un parser lee exacto o falla visible. Hoy: Davivienda (TC).
+- Se usa "Valor transacción" (no "valor a pagar"). Cuotas ignoradas: toda compra es un gasto
+  completo en su fecha (la TC se paga al 100% cada mes). "Pagos y abonos" a la tarjeta no se leen.
+- Sugerencias de nombre + categoría, en orden de prioridad:
+  regla exacta del usuario > regla exacta de IA > regla "similar" del usuario (misma marca, otra
+  sede) > Gemini (`agent/statement_ai.py`, vía `get_llm()`, salida estructurada) > regla similar de
+  IA > "Gastos varios". Al importar, lo que sugirió la IA se guarda como regla `ai`; al confirmar,
+  la decisión del usuario se guarda como regla `user` y siempre gana. Textos genéricos
+  ("COMPRA NACIONAL") nunca generan regla.
+- Suscripciones: el primer match (por nombre o sugerido por Gemini) que el usuario acepta se guarda
+  en `subscriptions.statement_match`; desde ahí el match es determinístico, sin IA.
+- La IA es opcional: si falla o no hay API key, la importación funciona igual sin sugerencias.
+
+**SQL migration requerida en Supabase:** `db/migrations/013_statement_imports.sql`
+(tablas `statement_imports`, `merchant_rules`; columnas `import_id`, `needs_review`,
+`external_ref`, `statement_description`, `suggestion_source` en `transactions`;
+`statement_match` en `subscriptions`).
+
+**Archivos:**
+- `data/statements/` — `davivienda.py` (parser), `merchants.py` (normalización + reglas),
+  `matching.py` (duplicados + suscripciones), `importer.py` (preview / commit / review)
+- `agent/statement_ai.py` — sugerencias de categoría y vínculos de suscripción con Gemini
+- `api/routes/imports.py`; `PUT /api/transactions/db/{id}` también aprende si la txn es importada
+- Frontend: `pages/Imports.jsx`, `pages/ImportWizard.jsx`, `pages/ImportDetail.jsx`,
+  `components/imports/*`, `utils/importFormat.js`; badge "🏷 por categorizar" + filtro en
+  Transactions.jsx
+- Tests: `tests/test_statement_parser.py`, `test_statement_matching.py`, `test_statement_importer.py`
 
 ---
 

@@ -325,3 +325,46 @@ export async function processPrimas(year, month) {
   const response = await api.post('/api/primas/process', null, { params: { year, month } });
   return response.data;
 }
+
+// ── Statement imports ("Extractos") ───────────────────────────────────────────
+
+// Uploads the PDF and returns a preview (nothing is saved yet).
+// Errors come back as 422 with detail = { code, message } — e.g. code
+// "password_required" means the PDF is encrypted and needs its password.
+export async function parseStatement(file, userId, password = null) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('user_id', userId);
+  if (password) form.append('password', password);
+  const response = await api.post('/api/imports/parse', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return response.data;
+}
+
+export async function commitImport(payload) {
+  const response = await api.post('/api/imports', payload);
+  return response.data;
+}
+
+export async function getImports(userId = null) {
+  const params = userId ? { user_id: userId } : {};
+  const response = await api.get('/api/imports', { params });
+  return response.data;
+}
+
+export async function getImport(id) {
+  const response = await api.get(`/api/imports/${id}`);
+  return response.data;
+}
+
+export async function deleteImport(id) {
+  await api.delete(`/api/imports/${id}`);
+}
+
+// items: [{ id, description?, category_id?, subcategory_id? }] — confirms them
+// (clears "por categorizar") and teaches the app the merchant → category rule.
+export async function reviewImportedTransactions(items) {
+  const response = await api.post('/api/imports/review', { items });
+  return response.data;
+}

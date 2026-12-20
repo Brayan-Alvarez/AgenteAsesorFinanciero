@@ -7,12 +7,14 @@
  *   /presupuesto    → Budget (by category or by month)
  *   /recomendaciones→ AI Recommendations
  *   /chat           → Conversational agent
+ *   /extractos      → Imported bank statements (list · /nuevo wizard · /:id detail)
  */
 
 import { useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   BotMessageSquare,
+  FileUp,
   Home,
   LayoutList,
   Plus,
@@ -30,6 +32,9 @@ import Transactions    from './pages/Transactions.jsx';
 import Budget          from './pages/Budget.jsx';
 import Recommendations from './pages/Recommendations.jsx';
 import Chat            from './pages/Chat.jsx';
+import Imports         from './pages/Imports.jsx';
+import ImportWizard    from './pages/ImportWizard.jsx';
+import ImportDetail    from './pages/ImportDetail.jsx';
 
 // ---------------------------------------------------------------------------
 // Nav items definition
@@ -39,6 +44,7 @@ const NAV = [
   { to: '/',                end: true,  label: 'Inicio',        icon: Home          },
   { to: '/transacciones',   end: false, label: 'Transacciones', icon: LayoutList    },
   { to: '/presupuesto',     end: false, label: 'Presupuesto',   icon: Wallet        },
+  { to: '/extractos',       end: false, label: 'Extractos',     icon: FileUp        },
   { to: '/recomendaciones', end: false, label: 'IA Insights',   icon: Sparkles      },
   { to: '/chat',            end: false, label: 'Asesor IA',     icon: BotMessageSquare },
 ];
@@ -235,6 +241,9 @@ function AppShell() {
           <Route path="/presupuesto"     element={<Budget />} />
           <Route path="/recomendaciones" element={<Recommendations />} />
           <Route path="/chat"            element={<Chat />} />
+          <Route path="/extractos"       element={<Imports />} />
+          <Route path="/extractos/nuevo" element={<ImportWizard />} />
+          <Route path="/extractos/:importId" element={<ImportDetail />} />
         </Routes>
       </main>
 

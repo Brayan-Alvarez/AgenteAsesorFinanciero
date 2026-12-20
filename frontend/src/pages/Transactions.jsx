@@ -6,10 +6,14 @@
  *   - Duplicar al mes siguiente (mismo día, mismos campos)
  *   - Eliminar seleccionadas
  * Sin selección, click en fila abre el modal de edición (donde también está el botón eliminar).
+ *
+ * Transacciones importadas de un extracto que aún no se han revisado llevan el
+ * badge "🏷 por categorizar"; el filtro "Por categorizar" muestra solo esas.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, CircleDollarSign, Copy, Plus, Search, Trash2, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Check, CircleDollarSign, Copy, FileUp, Plus, Search, Tag, Trash2, X } from 'lucide-react';
 
 import { useAppContext } from '../context/AppContext.jsx';
 import { filterTxns } from '../data/seed.js';
@@ -38,6 +42,7 @@ export default function Transactions({ openTxnForm }) {
     addTransaction, deleteTransaction, completeTransaction,
   } = useAppContext();
 
+  const navigate = useNavigate();
   const [payingId, setPayingId] = useState(null); // transaction id currently being marked as paid
 
   const markAsPaid = useCallback(async (e, txnId) => {
@@ -57,6 +62,7 @@ export default function Transactions({ openTxnForm }) {
   const [month,     setMonth]     = useState(now.getMonth() + 1);
   const [search,    setSearch]    = useState('');
   const [catFilter, setCatFilter] = useState('all');
+  const [onlyPending, setOnlyPending] = useState(false); // only imported txns "por categorizar"
 
   // ── Selection state ───────────────────────────────────────────────────────────
   const [selectedIds, setSelectedIds] = useState(new Set());
@@ -65,7 +71,7 @@ export default function Transactions({ openTxnForm }) {
   const [deleting,    setDeleting]    = useState(false);
 
   // Clear selection whenever filters change so stale ids don't linger.
-  useEffect(() => { setSelectedIds(new Set()); }, [year, month, userFilter, catFilter, search]);
+  useEffect(() => { setSelectedIds(new Set()); }, [year, month, userFilter, catFilter, search, onlyPending]);
 
   const toggleSelect = useCallback((id) => {
     setSelectedIds(prev => {
@@ -78,12 +84,19 @@ export default function Transactions({ openTxnForm }) {
   const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
 
   // ── Filtered transactions ─────────────────────────────────────────────────────
+  const monthTxns = useMemo(
+    () => filterTxns(transactions, userFilter, year, month),
+    [transactions, userFilter, year, month],
+  );
+  const pendingReviewCount = monthTxns.filter(t => t.needsReview).length;
+
   const txns = useMemo(() => {
-    let list = filterTxns(transactions, userFilter, year, month);
+    let list = monthTxns;
     if (search)              list = list.filter(t => t.desc.toLowerCase().includes(search.toLowerCase()));
     if (catFilter !== 'all') list = list.filter(t => t.categoryId === catFilter);
+    if (onlyPending)         list = list.filter(t => t.needsReview);
     return list;
-  }, [transactions, userFilter, year, month, search, catFilter]);
+  }, [monthTxns, search, catFilter, onlyPending]);
 
   const totalExpense = txns.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
   const totalIncome  = txns.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
@@ -180,6 +193,9 @@ export default function Transactions({ openTxnForm }) {
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <MonthNav year={year} month={month} onChange={(y, m) => { setYear(y); setMonth(m); }} />
           <UserToggle value={userFilter} onChange={setUserFilter} />
+          <button className="btn" onClick={() => navigate('/extractos')} title="Importar o revisar extractos bancarios">
+            <FileUp size={16} /> Extractos
+          </button>
           <button className="btn primary" onClick={() => openTxnForm()}>
             <Plus size={16} /> Nueva
           </button>
@@ -227,6 +243,19 @@ export default function Transactions({ openTxnForm }) {
             <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
           ))}
         </select>
+        {(pendingReviewCount > 0 || onlyPending) && (
+          <button
+            className="btn"
+            onClick={() => setOnlyPending(v => !v)}
+            title="Transacciones importadas de un extracto que aún no confirmas"
+            style={onlyPending
+              ? { background: 'rgba(251,191,36,0.12)', borderColor: 'rgba(251,191,36,0.45)', color: 'var(--amber)' }
+              : undefined}
+          >
+            <Tag size={14} style={{ color: 'var(--amber)' }} />
+            Por categorizar ({pendingReviewCount})
+          </button>
+        )}
       </div>
 
       {/* Grouped transaction list */}
@@ -316,6 +345,24 @@ export default function Transactions({ openTxnForm }) {
                                 padding: '1px 6px', fontWeight: 600, flexShrink: 0,
                               }}>
                                 🔄 sub
+                              </span>
+                            )}
+                            {t.needsReview && (
+                              <span title="Importada de un extracto — confirma su nombre y categoría" style={{
+                                fontSize: 10, background: 'var(--amber)22', color: 'var(--amber)',
+                                border: '1px solid var(--amber)44', borderRadius: 99,
+                                padding: '1px 6px', fontWeight: 600, flexShrink: 0,
+                              }}>
+                                🏷 por categorizar
+                              </span>
+                            )}
+                            {t.importId && !t.needsReview && !t.subscriptionId && (
+                              <span title="Importada de un extracto bancario" style={{
+                                fontSize: 10, background: 'var(--surface-2)', color: 'var(--text-mute)',
+                                border: '1px solid var(--border)', borderRadius: 99,
+                                padding: '1px 6px', fontWeight: 600, flexShrink: 0,
+                              }}>
+                                📄 extracto
                               </span>
                             )}
                             {t.recurringExpenseId && t.isPending && (

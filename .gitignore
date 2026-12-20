@@ -7,6 +7,8 @@
 frontend/.env
 credentials/
 railway.env.json
+# Bank statements (personal data) — keep local PDFs for testing the importer here
+statements/
 
 # --- Python cache ---
 __pycache__/
