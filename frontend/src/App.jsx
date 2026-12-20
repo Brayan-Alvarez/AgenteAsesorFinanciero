@@ -8,21 +8,33 @@
  *   /recomendaciones→ AI Recommendations
  *   /chat           → Conversational agent
  *   /extractos      → Imported bank statements (list · /nuevo wizard · /:id detail)
+ *   /grupo          → Group: members, invitations, who sees whose data
+ *   /cuenta         → My account: name, color, password
+ *
+ * Nothing below renders without a session: <AuthGate> shows the sign-in screen
+ * until the person signs in, and remounts the whole app when the user changes.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowserRouter, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   BotMessageSquare,
   FileUp,
   Home,
+  KeyRound,
   LayoutList,
+  LoaderCircle,
   Plus,
   Sparkles,
+  Users,
   Wallet,
+  X,
 } from 'lucide-react';
 
 import { AppProvider, useAppContext } from './context/AppContext.jsx';
+import AuthProvider from './context/AuthProvider.jsx';
+import { useAuth } from './context/authContext.js';
+import AccountMenu from './components/AccountMenu.jsx';
 import Avatar from './components/Avatar.jsx';
 import Modal from './components/Modal.jsx';
 import TxnForm from './components/TxnForm.jsx';
@@ -35,6 +47,9 @@ import Chat            from './pages/Chat.jsx';
 import Imports         from './pages/Imports.jsx';
 import ImportWizard    from './pages/ImportWizard.jsx';
 import ImportDetail    from './pages/ImportDetail.jsx';
+import AuthScreen      from './pages/AuthScreen.jsx';
+import Account         from './pages/Account.jsx';
+import Group           from './pages/Group.jsx';
 
 // ---------------------------------------------------------------------------
 // Nav items definition
@@ -45,6 +60,7 @@ const NAV = [
   { to: '/transacciones',   end: false, label: 'Transacciones', icon: LayoutList    },
   { to: '/presupuesto',     end: false, label: 'Presupuesto',   icon: Wallet        },
   { to: '/extractos',       end: false, label: 'Extractos',     icon: FileUp        },
+  { to: '/grupo',           end: false, label: 'Mi grupo',      icon: Users         },
   { to: '/recomendaciones', end: false, label: 'IA Insights',   icon: Sparkles      },
   { to: '/chat',            end: false, label: 'Asesor IA',     icon: BotMessageSquare },
 ];
@@ -55,16 +71,17 @@ const NAV = [
 
 function Sidebar() {
   const { users } = useAppContext();
+  const { me } = useAuth();
 
   return (
     <aside className="sidebar">
       {/* Brand */}
       <div className="brand">
         <div className="brand-mark">$</div>
-        <div>
+        <div style={{ minWidth: 0 }}>
           <div className="brand-name">Finanzas</div>
-          <div className="brand-sub">
-            {users.length > 0 ? users.map(u => u.name).join(' & ') : 'Cargando…'}
+          <div className="brand-sub" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {me.household.name}
           </div>
         </div>
       </div>
@@ -82,22 +99,29 @@ function Sidebar() {
         </NavLink>
       ))}
 
-      <div className="nav-divider" />
-
-      {/* Dynamic user list */}
-      {users.length > 0 && (
-        <div style={{ padding: '4px 10px' }}>
-          <div style={{ fontSize: 11, color: 'var(--text-mute)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>
-            Usuarios
-          </div>
-          {users.map(u => (
-            <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '6px 0' }}>
-              <Avatar user={u} size="lg" />
-              <span style={{ fontSize: 14, fontWeight: 500 }}>{u.name}</span>
+      {/* Whose data appears in the "Grupo" view */}
+      {users.length > 1 && (
+        <>
+          <div className="nav-divider" />
+          <div style={{ padding: '4px 10px' }}>
+            <div style={{ fontSize: 11, color: 'var(--text-mute)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>
+              Ves los datos de
             </div>
-          ))}
-        </div>
+            {users.map(u => (
+              <div key={u.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '5px 0' }}>
+                <Avatar user={u} />
+                <span style={{ fontSize: 13, color: 'var(--text-dim)' }}>
+                  {u.name}{u.id === me.user.id && ' (tú)'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
       )}
+
+      <div className="sidebar-foot">
+        <AccountMenu />
+      </div>
     </aside>
   );
 }
@@ -235,6 +259,16 @@ function AppShell() {
       <Sidebar />
 
       <main className="main">
+        <div className="mobile-header">
+          <div className="brand" style={{ padding: 0 }}>
+            <div className="brand-mark" style={{ width: 28, height: 28, fontSize: 14 }}>$</div>
+            <div className="brand-name">Finanzas</div>
+          </div>
+          <AccountMenu variant="compact" />
+        </div>
+
+        <PasswordBanner />
+
         <Routes>
           <Route path="/"                element={<Dashboard       openTxnForm={openModal} />} />
           <Route path="/transacciones"   element={<Transactions    openTxnForm={openModal} />} />
@@ -244,6 +278,8 @@ function AppShell() {
           <Route path="/extractos"       element={<Imports />} />
           <Route path="/extractos/nuevo" element={<ImportWizard />} />
           <Route path="/extractos/:importId" element={<ImportDetail />} />
+          <Route path="/grupo"           element={<Group />} />
+          <Route path="/cuenta"          element={<Account />} />
         </Routes>
       </main>
 
@@ -269,12 +305,83 @@ function AppShell() {
 // Root
 // ---------------------------------------------------------------------------
 
-export default function App() {
+// ---------------------------------------------------------------------------
+// Reminder for accounts without a password (dismissible for this visit)
+// ---------------------------------------------------------------------------
+
+function PasswordBanner() {
+  const { me } = useAuth();
+  const navigate = useNavigate();
+  const [hidden, setHidden] = useState(false);
+  if (hidden || me.user.has_password) return null;
+
   return (
-    <AppProvider>
+    <div className="top-banner" role="status">
+      <KeyRound size={16} style={{ color: 'var(--amber)', flexShrink: 0 }} />
+      <span style={{ flex: 1, minWidth: 200 }}>
+        Tu cuenta no tiene contraseña: cualquiera que conozca tu usuario puede entrar.
+      </span>
+      <button className="btn sm primary" onClick={() => navigate('/cuenta')}>Crear contraseña</button>
+      <button className="btn icon ghost" onClick={() => setHidden(true)} aria-label="Ocultar aviso" style={{ padding: 4 }}>
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Session gate: sign-in screen, loading, offline, or the app itself
+// ---------------------------------------------------------------------------
+
+function AuthGate() {
+  const { status, me, retry } = useAuth();
+
+  // An invite link (?invite=CODE) has done its job once the person is in
+  useEffect(() => {
+    if (status === 'authenticated' && window.location.search.includes('invite=')) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, [status]);
+
+  if (status === 'loading') {
+    return (
+      <div className="splash">
+        <div><LoaderCircle size={28} className="spin" style={{ color: 'var(--primary)' }} /><div style={{ marginTop: 12 }}>Cargando tus finanzas…</div></div>
+      </div>
+    );
+  }
+  if (status === 'offline') {
+    return (
+      <div className="splash">
+        <div style={{ maxWidth: 340 }}>
+          <div style={{ fontSize: 32, marginBottom: 10 }}>📡</div>
+          <div style={{ fontWeight: 600, color: 'var(--text)', marginBottom: 6 }}>No pudimos conectarnos</div>
+          <div style={{ fontSize: 14, marginBottom: 18 }}>Revisa tu conexión a internet e inténtalo de nuevo.</div>
+          <button className="btn primary" onClick={retry}>Reintentar</button>
+        </div>
+      </div>
+    );
+  }
+  if (status !== 'authenticated') return <AuthScreen />;
+
+  // key: a different user gets a completely fresh app state
+  return (
+    <AppProvider key={me.user.id}>
       <BrowserRouter>
         <AppShell />
       </BrowserRouter>
     </AppProvider>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Root
+// ---------------------------------------------------------------------------
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AuthGate />
+    </AuthProvider>
   );
 }

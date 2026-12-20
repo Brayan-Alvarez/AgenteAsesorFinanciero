@@ -537,3 +537,52 @@ class ReviewItem(BaseModel):
 
 class ReviewRequest(BaseModel):
     items: list[ReviewItem] = Field(..., min_length=1)
+
+
+# ---------------------------------------------------------------------------
+# Auth + groups (households)
+# ---------------------------------------------------------------------------
+
+# Usernames: lowercase letters, numbers, dot, dash, underscore — easy to type on a phone
+USERNAME_PATTERN = r"^[a-z0-9._-]{3,30}$"
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=60)
+    password: Optional[str] = Field(None, max_length=200)   # empty for accounts without password
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=40)
+    username: str = Field(..., min_length=3, max_length=30)
+    password: Optional[str] = Field(None, max_length=200)
+    # Either join an existing group with its invite code, or create a new one
+    invite_code: Optional[str] = Field(None, max_length=20)
+    household_name: Optional[str] = Field(None, max_length=60)
+
+
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=40)
+    color: Optional[str] = Field(None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class PasswordChange(BaseModel):
+    current_password: Optional[str] = Field(None, max_length=200)
+    new_password: Optional[str] = Field(None, max_length=200)   # None / "" → remove password
+
+
+class TutorialSeen(BaseModel):
+    key: str = Field(..., min_length=1, max_length=40)
+
+
+class HouseholdUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+
+
+class ShareUpdate(BaseModel):
+    viewer_id: str
+    allowed: bool
+
+
+class RoleUpdate(BaseModel):
+    role: Literal["admin", "member"]

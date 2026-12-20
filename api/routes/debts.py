@@ -132,18 +132,6 @@ async def delete_payment(payment_id: str):
         raise HTTPException(500, "Could not delete payment.") from exc
 
 
-# Postgres / PostgREST error codes → user-facing explanation. These describe
-# configuration problems (not data), so they're safe to return to the client and
-# save a trip to the Railway logs when a retanqueo can't be saved.
-_DISBURSEMENT_ERRORS = {
-    "42501":    "Supabase rechazó el retanqueo por permisos (RLS o GRANT en debt_disbursements).",
-    "42P01":    "La tabla debt_disbursements no existe en Supabase.",
-    "PGRST205": "Supabase no encuentra la tabla debt_disbursements (recarga el schema cache).",
-    "PGRST204": "A la tabla debt_disbursements le falta una columna (revisa la migración).",
-    "23503":    "La deuda o el usuario indicado no existe.",
-}
-
-
 @router.post("/debts/{debt_id}/disbursements", status_code=201)
 async def add_disbursement(debt_id: str, body: DebtDisbursementCreate):
     try:
@@ -155,10 +143,6 @@ async def add_disbursement(debt_id: str, body: DebtDisbursementCreate):
             description = body.description,
             notes       = body.notes,
         )
-    except APIError as exc:
-        logger.exception("POST /api/debts/%s/disbursements failed: %s", debt_id, exc.message)
-        detail = _DISBURSEMENT_ERRORS.get(exc.code or "", f"Supabase error {exc.code}.")
-        raise HTTPException(500, detail) from exc
     except Exception as exc:
         logger.exception("POST /api/debts/%s/disbursements failed.", debt_id)
         raise HTTPException(500, "Could not add disbursement.") from exc

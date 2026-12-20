@@ -17,29 +17,129 @@ const api = axios.create({
   headers: { "Content-Type": "application/json" },
 });
 
+// ── Session token ─────────────────────────────────────────────────────────────
+// The backend answers 401 to every data endpoint without a valid token. The token
+// lives in localStorage so the session survives page reloads (30 days). Storage
+// can be unavailable (private mode, blocked site data) — then the session simply
+// lasts until the tab is closed.
+
+const TOKEN_KEY = "finanzas.session";
+let memoryToken = null;
+
+export const session = {
+  get() {
+    try { return localStorage.getItem(TOKEN_KEY) ?? memoryToken; } catch { return memoryToken; }
+  },
+  set(token) {
+    memoryToken = token;
+    try { localStorage.setItem(TOKEN_KEY, token); } catch { /* memory only */ }
+  },
+  clear() {
+    memoryToken = null;
+    try { localStorage.removeItem(TOKEN_KEY); } catch { /* nothing stored */ }
+  },
+};
+
+api.interceptors.request.use((config) => {
+  const token = session.get();
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+
+// An expired/invalid session anywhere → tell the app to show the sign-in screen.
+// (Login itself also answers 401 for a wrong password; that one is handled by the form.)
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const url = error.config?.url ?? "";
+    if (error.response?.status === 401 && !url.includes("/api/auth/login")) {
+      session.clear();
+      window.dispatchEvent(new Event("auth:expired"));
+    }
+    return Promise.reject(error);
+  },
+);
+
+/** The backend's user-facing message for a failed request, or a generic one. */
+export function errorMessage(error, fallback = "No pudimos completar la acción. Revisa tu conexión e inténtalo de nuevo.") {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  if (detail?.message) return detail.message;
+  if (Array.isArray(detail)) return "Revisa los datos del formulario.";
+  return fallback;
+}
+
+// ── Auth + account ────────────────────────────────────────────────────────────
+
+export async function login(username, password) {
+  const response = await api.post("/api/auth/login", { username, password: password || null });
+  return response.data; // { token, me }
+}
+
+export async function register(data) {
+  const response = await api.post("/api/auth/register", data);
+  return response.data; // { token, me }
+}
+
+export async function getMe() {
+  const response = await api.get("/api/auth/me");
+  return response.data;
+}
+
+export async function updateProfile(data) {
+  const response = await api.put("/api/auth/me", data);
+  return response.data;
+}
+
+export async function changePassword(currentPassword, newPassword) {
+  const response = await api.put("/api/auth/me/password", {
+    current_password: currentPassword || null,
+    new_password: newPassword || null,
+  });
+  return response.data;
+}
+
+export async function markTutorialSeen(key) {
+  const response = await api.post("/api/auth/me/tutorials", { key });
+  return response.data;
+}
+
+// ── Group (household) ─────────────────────────────────────────────────────────
+
+export async function setShare(viewerId, allowed) {
+  const response = await api.put("/api/household/shares", { viewer_id: viewerId, allowed });
+  return response.data;
+}
+
+export async function renameHousehold(name) {
+  const response = await api.put("/api/household", { name });
+  return response.data;
+}
+
+export async function regenerateInviteCode() {
+  const response = await api.post("/api/household/invite-code");
+  return response.data;
+}
+
+export async function setMemberRole(memberId, role) {
+  const response = await api.put(`/api/household/members/${memberId}/role`, { role });
+  return response.data;
+}
+
+export async function resetMemberPassword(memberId) {
+  const response = await api.post(`/api/household/members/${memberId}/reset-password`);
+  return response.data;
+}
+
+export async function removeMember(memberId) {
+  const response = await api.delete(`/api/household/members/${memberId}`);
+  return response.data;
+}
+
 // ── Chat ─────────────────────────────────────────────────────────────────────
 
 export async function sendMessage(message, history = []) {
   const response = await api.post("/api/chat", { message, history });
-  return response.data;
-}
-
-// ── Legacy Sheets endpoints (still used by Dashboard charts) ─────────────────
-
-export async function getBudget() {
-  const response = await api.get("/api/budget");
-  return response.data;
-}
-
-export async function getExpenses(month, person = null) {
-  const params = { month };
-  if (person !== null) params.person = person;
-  const response = await api.get("/api/expenses", { params });
-  return response.data;
-}
-
-export async function getTrend() {
-  const response = await api.get("/api/trend");
   return response.data;
 }
 

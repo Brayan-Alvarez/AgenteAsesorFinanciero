@@ -1,76 +1,30 @@
 """
 test_disbursement_income.py — Retanqueos create (and remove) an income transaction.
 
-Uses a tiny in-memory stand-in for the Supabase client that supports only the
-query-builder calls these functions make.
+Uses the in-memory Supabase stand-in from tests/fake_supabase.py.
 """
-
-import uuid
 
 import pytest
 
 import db.queries as q
-
-
-class _Result:
-    def __init__(self, data):
-        self.data = data
-
-
-class _Query:
-    """Minimal PostgREST-like builder over a list of dicts."""
-
-    def __init__(self, db, table):
-        self.db, self.table = db, table
-        self.filters, self.op, self.payload, self.single_row = [], "select", None, False
-
-    # builders
-    def select(self, *_a, **_k): self.op = "select"; return self
-    def insert(self, payload): self.op, self.payload = "insert", payload; return self
-    def update(self, payload): self.op, self.payload = "update", payload; return self
-    def delete(self): self.op = "delete"; return self
-    def eq(self, col, val): self.filters.append(lambda r: r.get(col) == val); return self
-    def in_(self, col, vals): self.filters.append(lambda r: r.get(col) in vals); return self
-    def limit(self, _n): return self
-    def single(self): self.single_row = True; return self
-
-    def execute(self):
-        rows = self.db.setdefault(self.table, [])
-        match = [r for r in rows if all(f(r) for f in self.filters)]
-        if self.op == "insert":
-            new = [{"id": str(uuid.uuid4()), **p} for p in
-                   (self.payload if isinstance(self.payload, list) else [self.payload])]
-            rows.extend(new)
-            return _Result(new)
-        if self.op == "update":
-            for r in match:
-                r.update(self.payload)
-            return _Result(match)
-        if self.op == "delete":
-            self.db[self.table] = [r for r in rows if r not in match]
-            return _Result(match)
-        return _Result((match[0] if match else None) if self.single_row else match)
-
-
-class _FakeSupabase:
-    def __init__(self):
-        self.db = {}
-
-    def table(self, name):
-        return _Query(self.db, name)
+from db.scope import Scope, set_scope
+from tests.fake_supabase import FakeSupabase
 
 
 @pytest.fixture
 def sb(monkeypatch):
-    fake = _FakeSupabase()
-    fake.db["users"] = [{"id": "u-belmont", "name": "Belmont"}, {"id": "u-sofi", "name": "Sofi"}]
+    fake = FakeSupabase()
+    fake.db["users"] = [{"id": "u-belmont", "name": "Belmont", "household_id": "hh"},
+                        {"id": "u-sofi", "name": "Sofi", "household_id": "hh"}]
     fake.db["debts"] = [{"id": "d1", "name": "Préstamo mamá", "user_id": "u-belmont",
-                         "total_amount": 1_000_000, "status": "paid"}]
-    fake.db["categories"] = [{"id": "cat-ingresos", "name": "Ingresos"}]
+                         "household_id": "hh", "total_amount": 1_000_000, "status": "paid"}]
+    fake.db["categories"] = [{"id": "cat-ingresos", "name": "Ingresos", "household_id": "hh"}]
     monkeypatch.setattr(q, "_sb", lambda: fake)
+    set_scope(Scope("u-belmont", "hh", "admin", ("u-belmont", "u-sofi")))
     # get_debt() computes balances with many joins — not under test here
     monkeypatch.setattr(q, "get_debt", lambda _id: {"pending_amount": 0})
-    return fake
+    yield fake
+    set_scope(None)   # don't leak this scope into other tests
 
 
 def _incomes(sb):

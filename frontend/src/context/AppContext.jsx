@@ -1,20 +1,17 @@
 /**
  * AppContext.jsx — Global state for the financial app.
  *
- * Data sources (all Supabase via FastAPI):
- *   - users         → GET /api/users
- *   - categories    → GET /api/categories
+ * Data sources (all Supabase via FastAPI, already filtered by the backend to
+ * what the signed-in person can see):
+ *   - users         → GET /api/users   (me + group members who share with me)
+ *   - categories    → GET /api/categories   (the group's categories)
  *   - transactions  → GET /api/transactions/db  (current year)
  *
- * Legacy Sheets data (still used by Dashboard charts until Phase 7):
- *   - apiBudget     → GET /api/budget
- *   - apiTrend      → GET /api/trend
- *   - expensesCache → GET /api/expenses
+ * Mounted only after sign-in (see App.jsx), so every request carries a session.
  */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
-  getBudget, getExpenses, getTrend,
   getUsers, getCategories,
   getTransactionsDb, createTransactionDb, updateTransactionDb, deleteTransactionDb,
   getSubscriptions, processSubscriptions,
@@ -70,13 +67,6 @@ export function AppProvider({ children }) {
 
   // ── UI filter ─────────────────────────────────────────────────────────────
   const [userFilter, setUserFilter] = useState('all');
-
-  // ── Legacy Sheets aggregated data (Dashboard charts) ─────────────────────
-  const [apiBudget,     setApiBudget]     = useState(null);
-  const [apiTrend,      setApiTrend]      = useState(null);
-  const [expensesCache, setExpensesCache] = useState({});
-  const [isLoadingApi,  setIsLoadingApi]  = useState(true);
-  const [apiError,      setApiError]      = useState(null);
 
   // ── Chat history ──────────────────────────────────────────────────────────
   const [chatHistory, setChatHistory] = useState(INITIAL_CHAT);
@@ -152,25 +142,7 @@ export function AppProvider({ children }) {
     getPrimas()
       .then(p => setPrimas(p))
       .catch(err => console.warn('Failed to load primas:', err));
-
-    // Legacy Sheets data for Dashboard charts — independent, can fail separately
-    Promise.all([getBudget(), getTrend()])
-      .then(([b, t]) => {
-        setApiBudget(b.categories);
-        setApiTrend(t.trend);
-      })
-      .catch(err => setApiError(err.message))
-      .finally(() => setIsLoadingApi(false));
   }, []);
-
-  // Lazy-fetch expense category totals per month/person (Dashboard donut)
-  const fetchExpenses = useCallback(async (month, person = null) => {
-    const key = `${month}|${person ?? 'all'}`;
-    if (expensesCache[key] !== undefined) return expensesCache[key];
-    const data = await getExpenses(month, person);
-    setExpensesCache(prev => ({ ...prev, [key]: data.items }));
-    return data.items;
-  }, [expensesCache]);
 
   // ── Transaction CRUD (hits real Supabase via API) ─────────────────────────
 
@@ -414,14 +386,6 @@ export function AppProvider({ children }) {
     updatePrimaLocal,
     removePrimaLocal,
 
-    // Legacy Sheets data (Dashboard)
-    apiBudget,
-    apiTrend,
-    expensesCache,
-    fetchExpenses,
-    isLoadingApi,
-    apiError,
-
     // Chat
     chatHistory,
     setChatHistory,
@@ -435,7 +399,6 @@ export function AppProvider({ children }) {
     reloadRecurringExpenses, addRecurringExpenseLocal, removeRecurringExpenseLocal, updateRecurringExpenseLocal,
     debts, debtsBySubcategoryId, reloadDebts,
     primas, reloadPrimas, addPrimaLocal, updatePrimaLocal, removePrimaLocal,
-    apiBudget, apiTrend, expensesCache, fetchExpenses, isLoadingApi, apiError,
     chatHistory,
   ]);
 

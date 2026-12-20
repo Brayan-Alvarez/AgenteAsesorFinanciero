@@ -2,13 +2,15 @@
 main.py — FastAPI application entry point.
 
 Architecture:
-    POST /api/chat          → api/routes/chat.py       (LangGraph agent)
-    GET  /api/budget        → api/routes/dashboard.py  (budget vs actual)
-    GET  /api/expenses      → api/routes/dashboard.py  (monthly expenses)
-    GET  /api/trend         → api/routes/dashboard.py  (monthly trend)
-    GET  /api/transactions  → api/routes/dashboard.py  (individual rows)
-    GET  /api/personas      → api/routes/dashboard.py  (person list)
+    /api/auth/*             → api/routes/auth.py       (public: login / register)
+    every other /api/*      → requires a session (Authorization: Bearer <token>);
+                              api/auth.require_scope sets who the caller is and what
+                              they can see, and db/queries.py filters by it
     GET  /health            → inline health check
+
+The legacy Google Sheets endpoints (api/routes/dashboard.py) are no longer
+mounted: the app reads everything from Supabase, and those endpoints returned
+the original household's Sheets data to anyone who called them.
 
 CORS:
     Always allows the Vite dev server (http://localhost:5173).
@@ -25,11 +27,14 @@ import logging
 import os
 
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from api.auth import require_scope
+from api.errors import register_error_handlers
+from api.routes.auth import router as auth_router
+from api.routes.household import router as household_router
 from api.routes.chat import router as chat_router
-from api.routes.dashboard import router as dashboard_router
 from api.routes.categories import router as categories_router
 from api.routes.budget import router as budget_router
 from api.routes.transactions_db import router as transactions_db_router
@@ -56,12 +61,19 @@ logger = logging.getLogger(__name__)
 app = FastAPI(
     title="AgenteAsesorFinanciero API",
     description=(
-        "REST API for the AI financial advisor agent. "
-        "Reads budget and expense data from Google Sheets and exposes it "
-        "via a conversational chat endpoint and structured dashboard endpoints."
+        "REST API for the AI financial advisor agent. Every /api route except "
+        "/api/auth/login and /api/auth/register requires a session token."
     ),
     version="1.0.0",
 )
+
+# ---------------------------------------------------------------------------
+# Error handling — registered BEFORE CORS on purpose: Starlette wraps the app
+# in middlewares in reverse order of registration, so CORS ends up outermost
+# and its headers are added even to error responses.
+# ---------------------------------------------------------------------------
+
+register_error_handlers(app)
 
 # ---------------------------------------------------------------------------
 # CORS middleware
@@ -93,19 +105,29 @@ logger.info("CORS enabled for origins: %s", _allowed_origins)
 
 # All routes are mounted under /api to make it easy to proxy them from
 # the frontend dev server without ambiguity.
-app.include_router(chat_router,           prefix="/api", tags=["chat"])
-app.include_router(dashboard_router,      prefix="/api", tags=["dashboard"])
-app.include_router(categories_router,     prefix="/api", tags=["categories"])
-app.include_router(budget_router,         prefix="/api", tags=["budget"])
-app.include_router(transactions_db_router,prefix="/api", tags=["transactions-db"])
-app.include_router(debts_router,          prefix="/api", tags=["debts"])
-app.include_router(users_router,          prefix="/api", tags=["users"])
-app.include_router(summary_router,        prefix="/api", tags=["summary"])
-app.include_router(subscriptions_router,  prefix="/api", tags=["subscriptions"])
-app.include_router(recurring_expenses_router, prefix="/api", tags=["recurring-expenses"])
-app.include_router(income_router,         prefix="/api", tags=["income"])
-app.include_router(primas_router,         prefix="/api", tags=["primas"])
-app.include_router(imports_router,        prefix="/api", tags=["imports"])
+
+# Public: sign in / sign up (the /auth/me* endpoints inside check the session themselves)
+app.include_router(auth_router, prefix="/api", tags=["auth"])
+
+# Everything else requires a session. Declaring the dependency HERE, once per
+# router, means a new endpoint can't accidentally be left unprotected.
+_protected = [Depends(require_scope)]
+for router, tag in [
+    (household_router,          "household"),
+    (chat_router,               "chat"),
+    (categories_router,         "categories"),
+    (budget_router,             "budget"),
+    (transactions_db_router,    "transactions-db"),
+    (debts_router,              "debts"),
+    (users_router,              "users"),
+    (summary_router,            "summary"),
+    (subscriptions_router,      "subscriptions"),
+    (recurring_expenses_router, "recurring-expenses"),
+    (income_router,             "income"),
+    (primas_router,             "primas"),
+    (imports_router,            "imports"),
+]:
+    app.include_router(router, prefix="/api", tags=[tag], dependencies=_protected)
 
 
 # ---------------------------------------------------------------------------

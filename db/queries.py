@@ -4,6 +4,14 @@ db/queries.py — All Supabase database queries, centralized.
 Every function returns plain Python dicts/lists so the API layer
 (api/routes/) can serialize them directly to JSON via Pydantic models.
 
+SECURITY — every query is filtered by the request's Scope (db/scope.py):
+  _by_household(q)        → rows of the user's group (categories, merchant rules)
+  _by_owner(q)            → rows of a person the user can see (budget, income, primas...)
+  _by_household_owner(q)  → group rows that are either shared (user_id NULL) or
+                            belong to someone visible (transactions, debts, subscriptions...)
+  _ensure_*()             → before updating/deleting by id, prove the row is in scope
+Only the AUTH section at the bottom runs without a scope (login happens before it).
+
 Sections:
   - Users
   - Categories + Subcategories
@@ -11,6 +19,7 @@ Sections:
   - Transactions
   - Debts + Debt Payments + Debt Disbursements (retanqueos)
   - Statement imports + Merchant rules (bank statement importer)
+  - Auth + Households (unscoped: login, registration, group management)
 """
 
 from __future__ import annotations
@@ -23,6 +32,7 @@ from typing import Optional
 from postgrest.exceptions import APIError
 
 from db.client import get_supabase
+from db.scope import NotAllowed, NotFoundInScope, current_scope
 
 logger = logging.getLogger(__name__)
 
@@ -33,18 +43,90 @@ def _sb():
     return get_supabase()
 
 
+# ── Scope filters (see module docstring) ──────────────────────────────────────
+
+def _hh() -> str:
+    return current_scope().household_id
+
+
+def _visible() -> list[str]:
+    return list(current_scope().visible_user_ids)
+
+
+def _by_household(q):
+    return q.eq("household_id", _hh())
+
+
+def _by_owner(q):
+    return q.in_("user_id", _visible())
+
+
+def _by_household_owner(q):
+    ids = ",".join(_visible())
+    return q.eq("household_id", _hh()).or_(f"user_id.is.null,user_id.in.({ids})")
+
+
+def _ensure(table: str, row_id: str, scope_filter, columns: str = "*") -> dict:
+    """Fetch a row by id only if it's inside the scope; otherwise NotFoundInScope."""
+    rows = scope_filter(_sb().table(table).select(columns).eq("id", row_id)).execute().data
+    if not rows:
+        raise NotFoundInScope()
+    return rows[0]
+
+
+def _ensure_user(user_id: Optional[str], allow_shared: bool = False) -> None:
+    """The user can only create/assign data for people they can see.
+    allow_shared: None means "compartido con el grupo" (debts, subscriptions...)."""
+    if user_id is None and allow_shared:
+        return
+    if not current_scope().can_see(user_id):
+        raise NotAllowed("No puedes registrar información a nombre de esta persona.")
+
+
+def _ensure_category(category_id: Optional[str]) -> None:
+    if category_id:
+        _ensure("categories", category_id, _by_household, "id")
+
+
+def _ensure_subcategory(subcategory_id: Optional[str]) -> dict | None:
+    """A subcategory is in scope when its parent category is."""
+    if not subcategory_id:
+        return None
+    rows = _sb().table("subcategories").select("*").eq("id", subcategory_id).execute().data
+    if not rows:
+        raise NotFoundInScope()
+    _ensure_category(rows[0]["category_id"])
+    return rows[0]
+
+
+def _get_or_create_named_category(name: str, defaults: dict) -> str:
+    """UUID of a system category ("Ingresos", "Suscripciones"...) in the user's
+    group, creating it the first time it's needed."""
+    sb  = _sb()
+    res = _by_household(sb.table("categories").select("id").eq("name", name)).limit(1).execute()
+    if res.data:
+        return res.data[0]["id"]
+    return sb.table("categories").insert({
+        "name": name, "household_id": _hh(), "is_active": True, **defaults,
+    }).execute().data[0]["id"]
+
+
+# Columns of `users` that are safe to send to the browser (never password_hash)
+USER_PUBLIC_FIELDS = "id, name, color, avatar, username, role, household_id, created_at"
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # USERS
 # ══════════════════════════════════════════════════════════════════════════════
 
 def get_users() -> list[dict]:
-    res = _sb().table("users").select("*").order("name").execute()
-    return res.data
+    """Members of the current user's group (names only — data visibility is separate)."""
+    return _by_household(_sb().table("users").select(USER_PUBLIC_FIELDS)).order("name").execute().data
 
 
 def get_user(user_id: str) -> dict | None:
-    res = _sb().table("users").select("*").eq("id", user_id).single().execute()
-    return res.data
+    rows = _by_household(_sb().table("users").select(USER_PUBLIC_FIELDS).eq("id", user_id)).execute().data
+    return rows[0] if rows else None
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -57,7 +139,7 @@ def get_categories(include_inactive: bool = False) -> list[dict]:
     By default returns only active categories (is_active = true).
     Pass include_inactive=True to get everything (used by AppContext for display).
     """
-    q = _sb().table("categories").select("*, subcategories(*)").order("sort_order")
+    q = _by_household(_sb().table("categories").select("*, subcategories(*)")).order("sort_order")
     if not include_inactive:
         q = q.eq("is_active", True)
     cats = q.execute().data
@@ -69,12 +151,12 @@ def get_categories(include_inactive: bool = False) -> list[dict]:
 
 
 def get_category(category_id: str) -> dict | None:
-    res = _sb().table("categories").select("*, subcategories(*)").eq("id", category_id).single().execute()
-    return res.data
+    return _ensure("categories", category_id, _by_household, "*, subcategories(*)")
 
 
 def create_category(name: str, icon: str, color: str, type_: str, sort_order: int = 0) -> dict:
     res = _sb().table("categories").insert({
+        "household_id": _hh(),
         "name": name,
         "icon": icon,
         "color": color,
@@ -85,18 +167,21 @@ def create_category(name: str, icon: str, color: str, type_: str, sort_order: in
 
 
 def update_category(category_id: str, **fields) -> dict:
+    _ensure_category(category_id)
     res = _sb().table("categories").update(fields).eq("id", category_id).execute()
     return res.data[0]
 
 
 def delete_category(category_id: str) -> None:
     # Soft delete: mark inactive so existing transactions keep their category reference.
+    _ensure_category(category_id)
     _sb().table("categories").update({"is_active": False}).eq("id", category_id).execute()
 
 
 # ── Subcategories ─────────────────────────────────────────────────────────────
 
 def create_subcategory(category_id: str, name: str, icon: str = "📦", sort_order: int = 0) -> dict:
+    _ensure_category(category_id)
     res = _sb().table("subcategories").insert({
         "category_id": category_id,
         "name": name,
@@ -107,12 +192,14 @@ def create_subcategory(category_id: str, name: str, icon: str = "📦", sort_ord
 
 
 def update_subcategory(subcategory_id: str, **fields) -> dict:
+    _ensure_subcategory(subcategory_id)
     res = _sb().table("subcategories").update(fields).eq("id", subcategory_id).execute()
     return res.data[0]
 
 
 def delete_subcategory(subcategory_id: str) -> None:
     # Soft delete: existing transactions that reference this subcategory keep their link.
+    _ensure_subcategory(subcategory_id)
     _sb().table("subcategories").update({"is_active": False}).eq("id", subcategory_id).execute()
 
 
@@ -142,9 +229,9 @@ def get_budget(year: int, month: int, user_id: Optional[str] = None) -> list[dic
     """
     from collections import defaultdict
 
-    q = _sb().table("budget").select(
+    q = _by_owner(_sb().table("budget").select(
         "*, categories(id, name, icon, color, type)"
-    ).eq("year", year)
+    )).eq("year", year)
     if user_id:
         q = q.eq("user_id", user_id)
     all_rows = q.execute().data
@@ -174,6 +261,8 @@ def upsert_budget(category_id: str, user_id: str, year: int, month: int,
     """
     Create or update a budget entry. Records the change in budget_history.
     """
+    _ensure_user(user_id)
+    _ensure_category(category_id)
     sb = _sb()
 
     # Check for existing entry
@@ -217,11 +306,13 @@ def upsert_budget(category_id: str, user_id: str, year: int, month: int,
 
 
 def delete_budget(budget_id: str) -> None:
+    _ensure("budget", budget_id, _by_owner, "id")
     _sb().table("budget").delete().eq("id", budget_id).execute()
 
 
 def get_budget_history(category_id: str, user_id: str) -> list[dict]:
     """Audit log for a specific user+category combination."""
+    _ensure_user(user_id)
     res = _sb().table("budget_history") \
         .select("*") \
         .eq("category_id", category_id) \
@@ -241,11 +332,11 @@ def get_transactions(
     month:       Optional[int] = None,
     category_id: Optional[str] = None,
 ) -> list[dict]:
-    q = _sb().table("transactions").select(
+    q = _by_household_owner(_sb().table("transactions").select(
         "*, users(id, name, color, avatar), "
         "categories(id, name, icon, color), "
         "subcategories(id, name)"
-    ).order("date", desc=True)
+    )).order("date", desc=True)
 
     if user_id:
         q = q.eq("user_id", user_id)
@@ -273,6 +364,11 @@ def create_transaction(
     notes:          Optional[str] = None,
     debt_id:        Optional[str] = None,
 ) -> dict:
+    _ensure_user(user_id)
+    _ensure_category(category_id)
+    _ensure_subcategory(subcategory_id)
+    if debt_id:
+        _ensure("debts", debt_id, _by_household_owner, "id")
     sb  = _sb()
     res = sb.table("transactions").insert({
         "user_id":        user_id,
@@ -309,11 +405,17 @@ def create_transaction(
 
 
 def update_transaction(transaction_id: str, **fields) -> dict:
+    _ensure("transactions", transaction_id, _by_household_owner, "id")
+    if "user_id" in fields:
+        _ensure_user(fields["user_id"])
+    _ensure_category(fields.get("category_id"))
+    _ensure_subcategory(fields.get("subcategory_id"))
     res = _sb().table("transactions").update(fields).eq("id", transaction_id).execute()
     return res.data[0]
 
 
 def delete_transaction(transaction_id: str) -> None:
+    _ensure("transactions", transaction_id, _by_household_owner, "id")
     _sb().table("transactions").delete().eq("id", transaction_id).execute()
 
 
@@ -327,6 +429,11 @@ def migrate_category_transactions(
     Also sets subcategory_id (None clears it). Returns the number of rows updated.
     This operates across ALL time, not just the current year.
     """
+    _ensure_category(from_category_id)
+    _ensure_category(to_category_id)
+    _ensure_subcategory(to_subcategory_id)
+    # Categories belong to the group, so this moves every member's transactions
+    # of that category (only a count is returned — nobody's data is exposed).
     res = (
         _sb()
         .table("transactions")
@@ -380,19 +487,10 @@ def _compute_debt_stats(debt: dict) -> dict:
 
 
 def _get_or_create_debts_category() -> str:
-    """Returns the UUID of 'Finanzas y deudas', creating it if absent."""
-    sb  = _sb()
-    res = sb.table("categories").select("id").eq("name", "Finanzas y deudas").execute()
-    if res.data:
-        return res.data[0]["id"]
-    new = sb.table("categories").insert({
-        "name":       "Finanzas y deudas",
-        "icon":       "💳",
-        "color":      "#dc2626",
-        "type":       "fixed",
-        "sort_order": 12,
-    }).execute()
-    return new.data[0]["id"]
+    """Returns the UUID of 'Finanzas y deudas' in the user's group, creating it if absent."""
+    return _get_or_create_named_category(
+        "Finanzas y deudas", {"icon": "💳", "color": "#dc2626", "type": "fixed", "sort_order": 12},
+    )
 
 
 def _attach_disbursements(debts: list[dict]) -> list[dict]:
@@ -428,9 +526,9 @@ def _attach_disbursements(debts: list[dict]) -> list[dict]:
 
 def get_debts(user_id: Optional[str] = None) -> list[dict]:
     """Returns debts with payments and computed financial stats."""
-    q = _sb().table("debts").select(
+    q = _by_household_owner(_sb().table("debts").select(
         "*, debt_payments(*), users(id, name, color, avatar)"
-    ).order("created_at", desc=True)
+    )).order("created_at", desc=True)
 
     if user_id:
         q = q.or_(f"user_id.eq.{user_id},user_id.is.null")
@@ -442,13 +540,13 @@ def get_debts(user_id: Optional[str] = None) -> list[dict]:
 
 
 def get_debt(debt_id: str) -> dict | None:
-    res = _sb().table("debts") \
-        .select("*, debt_payments(*), users(id, name, color, avatar)") \
-        .eq("id", debt_id).single().execute()
-    if not res.data:
+    rows = _by_household_owner(_sb().table("debts")
+        .select("*, debt_payments(*), users(id, name, color, avatar)")
+        .eq("id", debt_id)).execute().data
+    if not rows:
         return None
-    _attach_disbursements([res.data])
-    return _compute_debt_stats(res.data)
+    _attach_disbursements(rows)
+    return _compute_debt_stats(rows[0])
 
 
 def create_debt(
@@ -467,12 +565,14 @@ def create_debt(
     historical_capital_paid:  int             = 0,
     historical_interest_paid: int             = 0,
 ) -> dict:
+    _ensure_user(user_id, allow_shared=True)
     sb  = _sb()
     # Build the row dict with required fields always present.
     # Optional nullable columns are only included when they have a value —
     # this prevents PostgREST PGRST204 errors if a column migration hasn't
     # been run yet in a given Supabase project.
     row: dict = {
+        "household_id":             _hh(),
         "name":                     name,
         "total_amount":             total_amount,
         "color":                    color,
@@ -509,6 +609,9 @@ def create_debt(
 
 
 def update_debt(debt_id: str, **fields) -> dict:
+    _ensure("debts", debt_id, _by_household_owner, "id")
+    if "user_id" in fields:
+        _ensure_user(fields["user_id"], allow_shared=True)
     # If name changed, keep the linked subcategory in sync
     sb = _sb()
     if "name" in fields:
@@ -521,6 +624,7 @@ def update_debt(debt_id: str, **fields) -> dict:
 
 
 def delete_debt(debt_id: str) -> None:
+    _ensure("debts", debt_id, _by_household_owner, "id")
     sb = _sb()
     # Soft-deactivate the linked subcategory so historical transactions keep it
     debt_row = sb.table("debts").select("subcategory_id").eq("id", debt_id).single().execute()
@@ -544,6 +648,9 @@ def create_debt_payment(
     transaction_id: Optional[str]   = None,
     payment_type:   str             = "manual",
 ) -> dict:
+    _ensure("debts", debt_id, _by_household_owner, "id")
+    if paid_by:
+        _ensure_user(paid_by)
     sb  = _sb()
 
     # For manual payments (no pre-existing transaction), create a matching expense
@@ -614,18 +721,9 @@ def create_debt_payment(
 
 def _get_or_create_loans_received_category() -> str:
     """UUID of the 'Préstamos recibidos' category (income from retanqueos)."""
-    sb  = _sb()
-    res = sb.table("categories").select("id").eq("name", "Préstamos recibidos").limit(1).execute()
-    if res.data:
-        return res.data[0]["id"]
-    return sb.table("categories").insert({
-        "name":       "Préstamos recibidos",
-        "icon":       "🏦",
-        "color":      "#0ea5e9",
-        "type":       "variable",
-        "sort_order": 1,
-        "is_active":  True,
-    }).execute().data[0]["id"]
+    return _get_or_create_named_category(
+        "Préstamos recibidos", {"icon": "🏦", "color": "#0ea5e9", "type": "variable", "sort_order": 1},
+    )
 
 
 def _record_disbursement_income(disbursement: dict, debt: dict | None) -> str | None:
@@ -639,11 +737,8 @@ def _record_disbursement_income(disbursement: dict, debt: dict | None) -> str | 
         .eq("id", disbursement["id"]).execute()
 
     debt = debt or {}
-    # Who received the money: the person chosen in the form → debt owner → first user
-    user_id = disbursement.get("received_by") or debt.get("user_id")
-    if not user_id:
-        users = get_users()
-        user_id = users[0]["id"] if users else None
+    # Who received the money: the person chosen in the form → debt owner → whoever registers it
+    user_id = disbursement.get("received_by") or debt.get("user_id") or current_scope().user_id
     if not user_id:
         return None
 
@@ -668,11 +763,15 @@ def record_missing_disbursement_income() -> int:
     """Backfill: create the income transaction for retanqueos registered before
     this feature existed (income_recorded = false). Idempotent; returns how many."""
     sb = _sb()
-    pending = sb.table("debt_disbursements").select("*").eq("income_recorded", False).execute().data
+    # Only retanqueos of debts this user can see
+    debts = {d["id"]: d for d in
+             _by_household_owner(sb.table("debts").select("id, name, user_id")).execute().data}
+    if not debts:
+        return 0
+    pending = sb.table("debt_disbursements").select("*").eq("income_recorded", False) \
+        .in_("debt_id", list(debts)).execute().data
     if not pending:
         return 0
-    debt_ids = list({d["debt_id"] for d in pending})
-    debts = {d["id"]: d for d in sb.table("debts").select("id, name, user_id").in_("id", debt_ids).execute().data}
     for disb in pending:
         _record_disbursement_income(disb, debts.get(disb["debt_id"]))
     return len(pending)
@@ -686,6 +785,9 @@ def create_debt_disbursement(
     description: Optional[str] = None,
     notes:       Optional[str] = None,
 ) -> dict:
+    _ensure("debts", debt_id, _by_household_owner, "id")
+    if received_by:
+        _ensure_user(received_by)
     sb  = _sb()
     res = sb.table("debt_disbursements").insert({
         "debt_id":     debt_id,
@@ -703,7 +805,7 @@ def create_debt_disbursement(
 
     # Money received → income of the month (see section comment above)
     try:
-        debt = sb.table("debts").select("id, name, user_id").eq("id", debt_id).execute().data
+        debt = sb.table("debts").select("id, name, user_id").eq("id", debt_id).execute().data  # scope checked above
         disbursement["transaction_id"] = _record_disbursement_income(disbursement, debt[0] if debt else None)
     except APIError as exc:
         # Most likely migration 014 is missing: keep the retanqueo, skip the income
@@ -714,10 +816,11 @@ def create_debt_disbursement(
 def delete_debt_disbursement(disbursement_id: str) -> None:
     sb = _sb()
     # "*" instead of naming transaction_id: works even before migration 014
-    row = sb.table("debt_disbursements").select("*") \
-        .eq("id", disbursement_id).single().execute().data
-    if not row:
-        return
+    rows = sb.table("debt_disbursements").select("*").eq("id", disbursement_id).execute().data
+    if not rows:
+        raise NotFoundInScope()
+    row = rows[0]
+    _ensure("debts", row["debt_id"], _by_household_owner, "id")
     sb.table("debt_disbursements").delete().eq("id", disbursement_id).execute()
 
     # The retanqueo's income transaction goes with it
@@ -800,7 +903,7 @@ def _process_single_installment(
     # updated balance after the first one was applied.
     fresh = sb.table("debts") \
         .select("*, debt_payments(amount, capital_amount, date)") \
-        .eq("id", debt["id"]).single().execute()
+        .eq("id", debt["id"]).single().execute()  # debt already comes from a scoped query
     if not fresh.data:
         return False
     _attach_disbursements([fresh.data])
@@ -875,8 +978,11 @@ def _undo_future_auto_payments(sb, today) -> None:
     turned back into a pending one, so it still counts in the month's budget.
     The installment is then re-recorded on its real date by the normal flow.
     """
+    debt_ids = [d["id"] for d in _by_household_owner(sb.table("debts").select("id")).execute().data]
+    if not debt_ids:
+        return
     future = sb.table("debt_payments").select("id, debt_id, transaction_id") \
-        .eq("payment_type", "auto").gt("date", str(today)).execute().data
+        .eq("payment_type", "auto").gt("date", str(today)).in_("debt_id", debt_ids).execute().data
     for p in future:
         sb.table("debt_payments").delete().eq("id", p["id"]).execute()
         if p.get("transaction_id"):
@@ -891,7 +997,7 @@ def _confirm_overdue_pending_installments(sb, today, months_es: list) -> int:
     installment was on the 28th but the app wasn't opened again until the next
     month, which only processes the new month) get their debt_payment recorded now.
     """
-    overdue = sb.table("transactions").select("debt_id, date") \
+    overdue = _by_household_owner(sb.table("transactions").select("debt_id, date")) \
         .eq("is_pending", True).not_.is_("debt_id", "null") \
         .lte("date", str(today)).execute().data
     confirmed = 0
@@ -943,9 +1049,9 @@ def process_pending_debt_installments(year: int, month: int) -> int:
     created += _confirm_overdue_pending_installments(sb, today, months_es)
 
     # Active debts with auto_pay enabled
-    debts = sb.table("debts").select(
+    debts = _by_household_owner(sb.table("debts").select(
         "*, debt_payments(amount, capital_amount, date)"
-    ).eq("auto_pay", True).eq("status", "active").execute().data
+    )).eq("auto_pay", True).eq("status", "active").execute().data
     _attach_disbursements(debts)
 
     for debt in debts:
@@ -992,37 +1098,19 @@ def process_pending_debt_installments(year: int, month: int) -> int:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _get_or_create_subscriptions_category() -> str:
-    """Returns the UUID of the 'Suscripciones' category, creating it if it doesn't exist.
+    """Returns the UUID of the group's 'Suscripciones' category, creating it if needed.
 
     All subscription transactions are always assigned to this category so that
     the budget page can display an auto-calculated read-only budget for it.
     """
-    sb = _sb()
-    res = sb.table("categories").select("id").eq("name", "Suscripciones").limit(1).execute()
-    if res.data:
-        return res.data[0]["id"]
-    # Category doesn't exist yet — create it
-    try:
-        new_cat = sb.table("categories").insert({
-            "name":       "Suscripciones",
-            "icon":       "🔄",
-            "color":      "#6366f1",
-            "type":       "fixed",
-            "sort_order": 99,
-            "is_active":  True,
-        }).execute()
-        return new_cat.data[0]["id"]
-    except Exception:
-        # Race condition: another request created it between our SELECT and INSERT
-        res = sb.table("categories").select("id").eq("name", "Suscripciones").limit(1).execute()
-        if res.data:
-            return res.data[0]["id"]
-        raise
+    return _get_or_create_named_category(
+        "Suscripciones", {"icon": "🔄", "color": "#6366f1", "type": "fixed", "sort_order": 99},
+    )
 
 
 def get_subscriptions(user_id: Optional[str] = None, include_inactive: bool = False) -> list[dict]:
-    q = (_sb().table("subscriptions")
-         .select("*, users(id, name, color, avatar)")
+    q = (_by_household_owner(_sb().table("subscriptions")
+         .select("*, users(id, name, color, avatar)"))
          .order("created_at"))
     if not include_inactive:
         q = q.eq("is_active", True)
@@ -1040,9 +1128,13 @@ def create_subscription(
     start_date: Optional[str] = None, notes: Optional[str] = None,
 ) -> dict:
     from datetime import date as _date
+    _ensure_user(user_id, allow_shared=True)
+    _ensure_category(category_id)
+    _ensure_subcategory(subcategory_id)
     # If no category chosen, fall back to the dedicated "Suscripciones" category.
     resolved_category_id = category_id or _get_or_create_subscriptions_category()
     res = _sb().table("subscriptions").insert({
+        "household_id":   _hh(),
         "name":           name,
         "amount":         amount,
         "category_id":    resolved_category_id,
@@ -1058,6 +1150,11 @@ def create_subscription(
 
 
 def update_subscription(subscription_id: str, **fields) -> dict:
+    _ensure("subscriptions", subscription_id, _by_household_owner, "id")
+    if "user_id" in fields:
+        _ensure_user(fields["user_id"], allow_shared=True)
+    _ensure_category(fields.get("category_id"))
+    _ensure_subcategory(fields.get("subcategory_id"))
     res = _sb().table("subscriptions").update(fields).eq("id", subscription_id).execute()
     return res.data[0]
 
@@ -1065,6 +1162,7 @@ def update_subscription(subscription_id: str, **fields) -> dict:
 def cancel_subscription(subscription_id: str) -> dict:
     """Soft delete: marks inactive and records end_date for historical budget accuracy."""
     from datetime import date as _date
+    _ensure("subscriptions", subscription_id, _by_household_owner, "id")
     res = _sb().table("subscriptions").update({
         "is_active": False,
         "end_date":  str(_date.today()),
@@ -1097,15 +1195,13 @@ def process_pending_subscriptions(year: int, month: int) -> int:
     sb = _sb()
 
     # Active subscriptions that started before or during this month
-    subs = (sb.table("subscriptions")
-              .select("*")
+    subs = (_by_household_owner(sb.table("subscriptions").select("*"))
               .eq("is_active", True)
               .lte("start_date", str(last_day))
               .execute().data)
 
     # Also include subscriptions cancelled DURING this month (they should still be billed)
-    cancelled = (sb.table("subscriptions")
-                   .select("*")
+    cancelled = (_by_household_owner(sb.table("subscriptions").select("*"))
                    .eq("is_active", False)
                    .lte("start_date", str(last_day))
                    .gte("end_date",   str(first_day))
@@ -1161,29 +1257,16 @@ def process_pending_subscriptions(year: int, month: int) -> int:
 # and clears `is_pending`; nothing new is inserted.
 
 def get_or_create_misc_category() -> str:
-    """Returns the UUID of a 'Gastos varios' category to fall back on when a
-    recurring expense template (or an imported statement row) has no category
-    assigned. Reuses the same
-    "Gastos varios" category from the default seed if present; creates it
-    otherwise so the template always has something to attach to."""
-    sb  = _sb()
-    res = sb.table("categories").select("id").eq("name", "Gastos varios").limit(1).execute()
-    if res.data:
-        return res.data[0]["id"]
-    new = sb.table("categories").insert({
-        "name":       "Gastos varios",
-        "icon":       "📦",
-        "color":      "#94a3b8",
-        "type":       "variable",
-        "sort_order": 98,
-        "is_active":  True,
-    }).execute()
-    return new.data[0]["id"]
+    """Returns the UUID of the group's 'Gastos varios' category, the fallback when a
+    recurring expense template (or an imported statement row) has no category."""
+    return _get_or_create_named_category(
+        "Gastos varios", {"icon": "📦", "color": "#94a3b8", "type": "variable", "sort_order": 98},
+    )
 
 
 def get_recurring_expenses(user_id: Optional[str] = None, include_inactive: bool = False) -> list[dict]:
-    q = (_sb().table("recurring_expenses")
-         .select("*, users(id, name, color, avatar)")
+    q = (_by_household_owner(_sb().table("recurring_expenses")
+         .select("*, users(id, name, color, avatar)"))
          .order("created_at"))
     if not include_inactive:
         q = q.eq("is_active", True)
@@ -1201,8 +1284,12 @@ def create_recurring_expense(
     start_date: Optional[str] = None, notes: Optional[str] = None,
 ) -> dict:
     from datetime import date as _date
+    _ensure_user(user_id, allow_shared=True)
+    _ensure_category(category_id)
+    _ensure_subcategory(subcategory_id)
     resolved_category_id = category_id or get_or_create_misc_category()
     res = _sb().table("recurring_expenses").insert({
+        "household_id":   _hh(),
         "name":           name,
         "amount":         amount,
         "category_id":    resolved_category_id,
@@ -1217,6 +1304,11 @@ def create_recurring_expense(
 
 
 def update_recurring_expense(recurring_expense_id: str, **fields) -> dict:
+    _ensure("recurring_expenses", recurring_expense_id, _by_household_owner, "id")
+    if "user_id" in fields:
+        _ensure_user(fields["user_id"], allow_shared=True)
+    _ensure_category(fields.get("category_id"))
+    _ensure_subcategory(fields.get("subcategory_id"))
     res = _sb().table("recurring_expenses").update(fields).eq("id", recurring_expense_id).execute()
     return res.data[0]
 
@@ -1224,6 +1316,7 @@ def update_recurring_expense(recurring_expense_id: str, **fields) -> dict:
 def cancel_recurring_expense(recurring_expense_id: str) -> dict:
     """Soft delete: marks inactive and records end_date for historical accuracy."""
     from datetime import date as _date
+    _ensure("recurring_expenses", recurring_expense_id, _by_household_owner, "id")
     res = _sb().table("recurring_expenses").update({
         "is_active": False,
         "end_date":  str(_date.today()),
@@ -1248,15 +1341,13 @@ def process_pending_recurring_expenses(year: int, month: int) -> int:
     sb = _sb()
 
     # Active templates that started before or during this month
-    templates = (sb.table("recurring_expenses")
-                   .select("*")
+    templates = (_by_household_owner(sb.table("recurring_expenses").select("*"))
                    .eq("is_active", True)
                    .lte("start_date", str(last_day))
                    .execute().data)
 
     # Also include templates cancelled DURING this month (still owed for it)
-    cancelled = (sb.table("recurring_expenses")
-                   .select("*")
+    cancelled = (_by_household_owner(sb.table("recurring_expenses").select("*"))
                    .eq("is_active", False)
                    .lte("start_date", str(last_day))
                    .gte("end_date",   str(first_day))
@@ -1293,8 +1384,11 @@ def process_pending_recurring_expenses(year: int, month: int) -> int:
 def delete_debt_payment(payment_id: str) -> None:
     sb = _sb()
     # Fetch both debt_id and transaction_id before deletion
-    payment = sb.table("debt_payments").select("debt_id, transaction_id") \
-        .eq("id", payment_id).single().execute().data
+    rows = sb.table("debt_payments").select("debt_id, transaction_id").eq("id", payment_id).execute().data
+    if not rows:
+        raise NotFoundInScope()
+    payment = rows[0]
+    _ensure("debts", payment["debt_id"], _by_household_owner, "id")
     if payment:
         sb.table("debt_payments").delete().eq("id", payment_id).execute()
         # Also delete the linked transaction so it disappears from the transactions list
@@ -1316,9 +1410,9 @@ def get_income(year: int, month: int, user_id: Optional[str] = None) -> list[dic
     """
     from collections import defaultdict
 
-    q = _sb().table("income").select(
+    q = _by_owner(_sb().table("income").select(
         "*, users(id, name, color, avatar)"
-    ).eq("year", year)
+    )).eq("year", year)
     if user_id:
         q = q.eq("user_id", user_id)
     all_rows = q.execute().data
@@ -1343,6 +1437,7 @@ def upsert_income(
     notes: Optional[str] = None,
 ) -> dict:
     """Create or update an income entry. Always records the change in income_history."""
+    _ensure_user(user_id)
     sb = _sb()
 
     existing = sb.table("income").select("*") \
@@ -1385,6 +1480,7 @@ def upsert_income(
 
 def get_income_history(user_id: str) -> list[dict]:
     """Full audit log for a user's income changes, most recent first."""
+    _ensure_user(user_id)
     res = _sb().table("income_history").select("*") \
         .eq("user_id", user_id) \
         .order("changed_at", desc=True) \
@@ -1397,20 +1493,10 @@ def get_income_history(user_id: str) -> list[dict]:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _get_or_create_income_category() -> str:
-    """Returns the UUID of the 'Ingresos' category, creating it if absent."""
-    sb  = _sb()
-    res = sb.table("categories").select("id").eq("name", "Ingresos").execute()
-    if res.data:
-        return res.data[0]["id"]
-    new = sb.table("categories").insert({
-        "name":       "Ingresos",
-        "icon":       "💰",
-        "color":      "#22c55e",
-        "type":       "variable",
-        "sort_order": 0,
-        "is_active":  True,
-    }).execute()
-    return new.data[0]["id"]
+    """Returns the UUID of the group's 'Ingresos' category, creating it if absent."""
+    return _get_or_create_named_category(
+        "Ingresos", {"icon": "💰", "color": "#22c55e", "type": "variable", "sort_order": 0},
+    )
 
 
 def generate_income_transactions(year: int, month: int) -> int:
@@ -1475,7 +1561,7 @@ def seed_income_transactions_history() -> int:
     today = _date.today()
 
     # Collect every distinct year/month from the transactions table
-    txns   = sb.table("transactions").select("date").execute().data
+    txns   = _by_household_owner(sb.table("transactions").select("date")).execute().data
     months = set()
     for t in txns:
         d = _date.fromisoformat(t["date"])
@@ -1497,7 +1583,7 @@ def seed_income_transactions_history() -> int:
 
 def get_primas(user_id: Optional[str] = None) -> list[dict]:
     """Return all active primas, optionally filtered by user."""
-    q = _sb().table("primas").select("*, users(id, name, color, avatar)") \
+    q = _by_owner(_sb().table("primas").select("*, users(id, name, color, avatar)")) \
         .eq("is_active", True).order("month")
     if user_id:
         q = q.eq("user_id", user_id)
@@ -1508,6 +1594,7 @@ def create_prima(user_id: str, month: int, amount: int,
                  description: str = "Prima",
                  salary_pct: Optional[int] = None,
                  payment_day: int = 15) -> dict:
+    _ensure_user(user_id)
     data: dict = {
         "user_id":     user_id,
         "month":       month,
@@ -1522,12 +1609,14 @@ def create_prima(user_id: str, month: int, amount: int,
 
 
 def update_prima(prima_id: str, **fields) -> dict:
+    _ensure("primas", prima_id, _by_owner, "id")
     res = _sb().table("primas").update(fields).eq("id", prima_id).execute()
     return res.data[0]
 
 
 def delete_prima(prima_id: str) -> None:
     """Soft delete — keeps historical transactions linked to this prima intact."""
+    _ensure("primas", prima_id, _by_owner, "id")
     _sb().table("primas").update({"is_active": False}).eq("id", prima_id).execute()
 
 
@@ -1545,7 +1634,7 @@ def process_pending_primas(year: int, month: int) -> int:
         return 0  # never process future months
 
     sb      = _sb()
-    primas  = sb.table("primas").select("*").eq("is_active", True).eq("month", month).execute().data
+    primas  = _by_owner(sb.table("primas").select("*")).eq("is_active", True).eq("month", month).execute().data
     if not primas:
         return 0
 
@@ -1610,8 +1699,8 @@ _IMPORT_COMPARE_FIELDS = (
 
 def get_transactions_between(user_id: str, date_from: str, date_to: str) -> list[dict]:
     """All of a user's transactions in [date_from, date_to], lightweight columns only."""
-    return (_sb().table("transactions")
-              .select(_IMPORT_COMPARE_FIELDS)
+    _ensure_user(user_id)
+    return (_by_household_owner(_sb().table("transactions").select(_IMPORT_COMPARE_FIELDS))
               .eq("user_id", user_id)
               .gte("date", date_from)
               .lte("date", date_to)
@@ -1622,6 +1711,10 @@ def insert_transactions(rows: list[dict]) -> list[dict]:
     """Bulk insert in a single request (much faster than one call per row)."""
     if not rows:
         return []
+    for user_id in {r.get("user_id") for r in rows}:
+        _ensure_user(user_id)
+    for category_id in {r.get("category_id") for r in rows}:
+        _ensure_category(category_id)
     return _sb().table("transactions").insert(rows).execute().data
 
 
@@ -1629,25 +1722,26 @@ def mark_transactions_reviewed(transaction_ids: list[str]) -> list[dict]:
     """Clear `needs_review` for many transactions at once (bulk "confirmar")."""
     if not transaction_ids:
         return []
-    return (_sb().table("transactions")
+    return (_by_household_owner(_sb().table("transactions")
               .update({"needs_review": False})
-              .in_("id", transaction_ids)
+              .in_("id", transaction_ids))
               .execute().data)
 
 
 def create_statement_import(fields: dict) -> dict:
+    _ensure_user(fields.get("user_id"))
     return _sb().table("statement_imports").insert(fields).execute().data[0]
 
 
 def update_statement_import(import_id: str, **fields) -> dict:
+    _ensure("statement_imports", import_id, _by_owner, "id")
     return _sb().table("statement_imports").update(fields).eq("id", import_id).execute().data[0]
 
 
 def get_statement_imports(user_id: Optional[str] = None) -> list[dict]:
     """Imports newest first, each with computed stats: txn_count, pending_count, total_amount."""
     sb = _sb()
-    q = (sb.table("statement_imports")
-           .select("*, users(id, name, color, avatar)")
+    q = (_by_owner(sb.table("statement_imports").select("*, users(id, name, color, avatar)"))
            .order("created_at", desc=True))
     if user_id:
         q = q.eq("user_id", user_id)
@@ -1670,8 +1764,7 @@ def get_statement_imports(user_id: Optional[str] = None) -> list[dict]:
 def get_statement_import(import_id: str) -> dict | None:
     """One import with its transactions (category/subcategory joined for display)."""
     sb = _sb()
-    rows = (sb.table("statement_imports")
-              .select("*, users(id, name, color, avatar)")
+    rows = (_by_owner(sb.table("statement_imports").select("*, users(id, name, color, avatar)"))
               .eq("id", import_id).limit(1).execute().data)
     if not rows:
         return None
@@ -1686,13 +1779,14 @@ def get_statement_import(import_id: str) -> dict | None:
 
 def delete_statement_import(import_id: str) -> None:
     # transactions.import_id has ON DELETE CASCADE → its transactions go too
+    _ensure("statement_imports", import_id, _by_owner, "id")
     _sb().table("statement_imports").delete().eq("id", import_id).execute()
 
 
 # ── Merchant rules (learned "comercio → nombre + categoría") ──────────────────
 
 def get_merchant_rules() -> list[dict]:
-    return _sb().table("merchant_rules").select("*").execute().data
+    return _by_household(_sb().table("merchant_rules").select("*")).execute().data
 
 
 def save_user_rules(rules: list[dict]) -> None:
@@ -1705,8 +1799,8 @@ def save_user_rules(rules: list[dict]) -> None:
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
     # One row per pattern: if the same merchant was reviewed twice, the last decision wins
-    unique = {r["pattern"]: {**r, "source": "user", "updated_at": now} for r in rules}
-    _sb().table("merchant_rules").upsert(list(unique.values()), on_conflict="pattern").execute()
+    unique = {r["pattern"]: {**r, "household_id": _hh(), "source": "user", "updated_at": now} for r in rules}
+    _sb().table("merchant_rules").upsert(list(unique.values()), on_conflict="household_id,pattern").execute()
 
 
 def save_ai_rules(rules: list[dict]) -> None:
@@ -1714,7 +1808,147 @@ def save_ai_rules(rules: list[dict]) -> None:
     (it may be the user's own decision) — hence ignore_duplicates."""
     if not rules:
         return
-    unique = {r["pattern"]: {**r, "source": "ai"} for r in rules}
+    unique = {r["pattern"]: {**r, "household_id": _hh(), "source": "ai"} for r in rules}
     _sb().table("merchant_rules").upsert(
-        list(unique.values()), on_conflict="pattern", ignore_duplicates=True
+        list(unique.values()), on_conflict="household_id,pattern", ignore_duplicates=True
     ).execute()
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# AUTH + HOUSEHOLDS — runs WITHOUT a scope (login / registration happen before it)
+# ══════════════════════════════════════════════════════════════════════════════
+# These functions take explicit ids instead of reading current_scope(). The API
+# layer (api/routes/auth.py, api/routes/household.py) is responsible for checking
+# who may call them (e.g. only admins manage members).
+
+def auth_find_user_by_username(username: str) -> dict | None:
+    """Full user row INCLUDING password_hash — only for verifying a login."""
+    rows = _sb().table("users").select("*").ilike("username", username.strip()).execute().data
+    # ilike = case-insensitive match, but "_" is a wildcard there → keep only the exact one
+    return next((r for r in rows if (r.get("username") or "").lower() == username.strip().lower()), None)
+
+
+def auth_get_user(user_id: str) -> dict | None:
+    """Full user row INCLUDING password_hash — never return it to the browser."""
+    rows = _sb().table("users").select("*").eq("id", user_id).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def auth_visible_user_ids(user_id: str, household_id: str) -> list[str]:
+    """The user + every member of the same group who shares their data with them."""
+    sb = _sb()
+    owners = [r["owner_id"] for r in
+              sb.table("data_shares").select("owner_id").eq("viewer_id", user_id).execute().data]
+    if owners:
+        same_group = sb.table("users").select("id").eq("household_id", household_id) \
+            .in_("id", owners).execute().data
+        owners = [r["id"] for r in same_group]
+    return [user_id, *owners]
+
+
+def username_taken(username: str) -> bool:
+    return auth_find_user_by_username(username) is not None
+
+
+def create_household(name: str, invite_code: str) -> dict:
+    return _sb().table("households").insert({"name": name, "invite_code": invite_code}).execute().data[0]
+
+
+def get_household_by_invite(invite_code: str) -> dict | None:
+    rows = _sb().table("households").select("*").eq("invite_code", invite_code.strip().upper()) \
+        .limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def get_household(household_id: str) -> dict | None:
+    rows = _sb().table("households").select("*").eq("id", household_id).limit(1).execute().data
+    return rows[0] if rows else None
+
+
+def update_household(household_id: str, **fields) -> dict:
+    return _sb().table("households").update(fields).eq("id", household_id).execute().data[0]
+
+
+def seed_household_categories(household_id: str) -> None:
+    """Give a brand-new group the starter categories (db/default_categories.py)."""
+    from db.default_categories import DEFAULT_CATEGORIES
+
+    sb = _sb()
+    cats = sb.table("categories").insert([
+        {"household_id": household_id, "name": name, "icon": icon, "color": color,
+         "type": type_, "sort_order": i, "is_active": True}
+        for i, (name, icon, color, type_, _subs) in enumerate(DEFAULT_CATEGORIES)
+    ]).execute().data
+    ids = {c["name"]: c["id"] for c in cats}
+    subs = [
+        {"category_id": ids[name], "name": sub, "sort_order": j, "is_active": True}
+        for name, _icon, _color, _type, sub_names in DEFAULT_CATEGORIES
+        for j, sub in enumerate(sub_names)
+    ]
+    if subs:
+        sb.table("subcategories").insert(subs).execute()
+
+
+def create_user(name: str, username: str, password_hash: Optional[str],
+                household_id: str, role: str, color: str) -> dict:
+    row = _sb().table("users").insert({
+        "name":          name,
+        "username":      username,
+        "password_hash": password_hash,
+        "household_id":  household_id,
+        "role":          role,
+        "color":         color,
+        "avatar":        (name.strip()[:1] or "?").upper(),
+    }).execute().data[0]
+    return {k: v for k, v in row.items() if k != "password_hash"}
+
+
+def update_user(user_id: str, **fields) -> dict:
+    row = _sb().table("users").update(fields).eq("id", user_id).execute().data[0]
+    return {k: v for k, v in row.items() if k != "password_hash"}
+
+
+def get_household_members(household_id: str) -> list[dict]:
+    """Members with a has_password flag (the hash itself never leaves this module)."""
+    rows = _sb().table("users").select("*").eq("household_id", household_id).order("created_at").execute().data
+    return [
+        {**{k: v for k, v in r.items() if k != "password_hash"}, "has_password": bool(r.get("password_hash"))}
+        for r in rows
+    ]
+
+
+def get_household_shares(household_id: str) -> list[dict]:
+    """All "viewer can see owner" pairs inside the group."""
+    member_ids = [m["id"] for m in _sb().table("users").select("id").eq("household_id", household_id).execute().data]
+    if not member_ids:
+        return []
+    return _sb().table("data_shares").select("owner_id, viewer_id").in_("owner_id", member_ids).execute().data
+
+
+def set_share(owner_id: str, viewer_id: str, allowed: bool) -> None:
+    sb = _sb()
+    if allowed:
+        sb.table("data_shares").upsert({"owner_id": owner_id, "viewer_id": viewer_id},
+                                       on_conflict="owner_id,viewer_id").execute()
+    else:
+        sb.table("data_shares").delete().eq("owner_id", owner_id).eq("viewer_id", viewer_id).execute()
+
+
+def delete_member(user_id: str) -> None:
+    """Remove a member and ALL their personal data. Group-shared items stay.
+
+    Order matters because of foreign keys: first the rows that point to the
+    member, then the member. References they left on shared items (who paid an
+    installment, who received a retanqueo...) are cleared instead of deleted.
+    """
+    sb = _sb()
+    sb.table("debt_payments").update({"paid_by": None}).eq("paid_by", user_id).execute()
+    sb.table("debt_disbursements").update({"received_by": None}).eq("received_by", user_id).execute()
+    sb.table("budget_history").update({"changed_by": None}).eq("changed_by", user_id).execute()
+    # statement_imports → cascades to the transactions they created
+    for table in ("statement_imports", "transactions", "budget_history", "budget",
+                  "income_history", "income", "primas"):
+        sb.table(table).delete().eq("user_id", user_id).execute()
+    for table in ("subscriptions", "recurring_expenses", "debts"):
+        sb.table(table).delete().eq("user_id", user_id).execute()
+    sb.table("users").delete().eq("id", user_id).execute()
