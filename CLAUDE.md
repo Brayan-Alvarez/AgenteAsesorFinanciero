@@ -806,6 +806,62 @@ un ingreso que lo compense, "ingresos − gastos" del mes quedaba negativo de fo
 
 **SQL migration requerida en Supabase:** `db/migrations/014_disbursement_income.sql`
 
+### Phase 15 — Usuarios, grupos y permisos ✅ COMPLETE
+*Cada persona tiene su usuario (contraseña opcional). Las personas se organizan en grupos
+(pareja / familia) y cada quien decide quién puede ver sus datos.*
+
+**Conceptos:**
+- `households` = grupo. Todo usuario pertenece a uno; quien se registra solo crea el suyo
+  (con categorías iniciales de `db/default_categories.py`) y queda como administrador.
+- `users.role`: `admin` (invita, cambia roles, restablece contraseñas, elimina miembros) | `member`.
+- `data_shares(owner_id, viewer_id)` = "viewer puede ver los datos de owner". Lo decide el dueño;
+  puede ser en una sola dirección.
+- Categorías y reglas de comercios son del grupo. Deudas, suscripciones y gastos fijos tienen
+  dueño, o `user_id NULL` = "Todo el grupo" (visibles para todos los miembros).
+
+**Seguridad (lo más importante):**
+- `api/auth.py`: contraseñas PBKDF2-SHA256, sesiones JWT HS256 (30 días). Secreto: `AUTH_SECRET`
+  o, si no existe, derivado de `SUPABASE_SERVICE_KEY`.
+- Todos los routers excepto `/api/auth/login|register` se montan con `Depends(require_scope)` en
+  `api/main.py` — un endpoint nuevo queda protegido automáticamente.
+- `db/scope.py`: `Scope` por petición (ContextVar). **Toda** consulta de `db/queries.py` filtra con
+  `_by_household`, `_by_owner` o `_by_household_owner`, y toda escritura por id pasa por `_ensure()`.
+  Sin scope, `current_scope()` lanza error (falla cerrado). Solo la sección AUTH no usa scope.
+- `transactions.household_id` lo llena un trigger de la base de datos al insertar.
+- `USER_PUBLIC_FIELDS`: `password_hash` nunca sale del backend.
+- Los endpoints legacy de Google Sheets (`api/routes/dashboard.py`) ya no se montan.
+- `api/errors.py`: errores de permisos → 401/403/404 con mensaje claro; cualquier 500 → mensaje
+  genérico en español (el detalle técnico solo en logs).
+- Tests: `tests/test_auth.py` (cada ruta exige sesión), `tests/test_scope_queries.py` (aislamiento).
+
+**SQL migration requerida en Supabase:** `db/migrations/015_users_and_groups.sql` (después de 013 y
+014). Mueve los datos actuales al grupo "Belmont & Sofi"; ambos quedan administradores, se
+comparten todo y entran con usuario `belmont` / `sofi` sin contraseña (crearla en Mi cuenta).
+
+**Frontend:** `AuthProvider` + `AuthScreen` (entrar / crear cuenta / unirse con `?invite=CODIGO`),
+`pages/Account.jsx` (/cuenta), `pages/Group.jsx` (/grupo), `AccountMenu`, aviso de cuenta sin
+contraseña. `UserToggle` muestra "Grupo" + cada persona visible y se oculta si solo te ves a ti.
+
+### Phase 16 — Nueva vista principal ✅ COMPLETE
+`pages/Dashboard.jsx` en tres secciones: **Presente** (cuánto queda del presupuesto y por día,
+KPIs, alertas, donut, categorías vs presupuesto), **Pasado** (6 meses de ingresos vs gastos,
+promedios, categorías que más cambiaron) y **Futuro** (proyección de cierre de mes, ahorro en
+6/12 meses sin contar dinero prestado, fecha de pago de cada deuda). Cálculos en
+`utils/insights.js`. `GettingStarted` = checklist de primeros pasos que se completa sola.
+AppContext carga el año actual y el anterior.
+
+### Phase 17 — Asesor IA por persona ✅ COMPLETE
+`POST /api/chat` recibe `view_user_id` (null = Grupo). La ruta reduce el Scope a esa persona
+antes de correr el agente, así las herramientas no pueden leer datos de nadie más; el prompt
+recibe `{audience}` (quién pregunta y de quién son los datos).
+
+### Phase 18 — Tutoriales y ayuda ✅ COMPLETE
+`data/tutorials.js` (un tutorial por sección y por pestaña de Presupuesto),
+`components/tutorial/TutorialHost.jsx` (se abre la primera vez; botón "?" siempre visible),
+`useTutorialTopic()` para pestañas. Lo visto se guarda en `users.tutorials_seen`.
+**Regla:** todo mensaje visible va dirigido al usuario final — nunca mencionar tablas,
+migraciones, Supabase ni códigos HTTP en pantalla. Usar `errorMessage(err)` de `api/client.js`.
+
 ---
 
 ## How to Run Locally
